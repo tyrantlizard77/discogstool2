@@ -252,7 +252,10 @@ def _normalize_title(title: str) -> str:
     # normalise to the same "most of this moment".
     title = re.sub(r"\bfeat\.?\s+[^()\[\]]*", "", title, flags=re.I)
     # Remove "Original Mix" / "Original" at end or in parens
-    title = re.sub(r"\(?original mix\)?", "", title, flags=re.I)
+    # "(Original Version)" means the same as "(Original Mix)": r1500177 B1
+    # "Violencia (Original Version)" is Beatport's plain "Violencia", but
+    # normalised to "violencia version" (0.69) it missed.
+    title = re.sub(r"\(?original (?:mix|version)\)?", "", title, flags=re.I)
     title = re.sub(r"\boriginal\b", "", title, flags=re.I)
     # Collapse non-word chars
     title = re.sub(r"[^\w\s]", " ", title)

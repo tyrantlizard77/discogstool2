@@ -1599,9 +1599,9 @@ class TestMatchTracksOneToOne:
         names = [t[0] + (f" ({t[1]})" if t[1] else "") for t in VIOLENCIA["beatport"]]
         assert "Kalon" in names[m["A1"]]
         assert "Function" in names[m["B2"]]
-        # B1 "Violencia (Original Version)" normalises to "violencia version",
-        # 0.69 against the plain "Violencia" — unmatched before and after.
-        assert "B1" not in m
+        # B1 "Violencia (Original Version)" is Beatport's plain "Violencia"
+        # (#1).  It used to normalise to "violencia version" (0.69) and miss.
+        assert m["B1"] == 1
 
     def test_cheap_and_deep_remixes(self, cheap_and_deep):
         """r3854655: both remixes are titled "Words, Breaths & Pauses Remix"."""
@@ -1733,3 +1733,14 @@ class TestFeatStripperKeepsMixName:
                   discogs=[(p, t, "") for p, t, _d in MOST_OF_THIS_MOMENT["discogs"]],
                   beatport=[(n, mix, bpm, None, tid) for n, mix, bpm, _l, tid in MOST_OF_THIS_MOMENT["beatport"]])
         assert _mapping(fx) == {"A": 0, "B": 3}
+
+
+class TestOriginalVersion:
+    @pytest.mark.parametrize("title", ["Violencia (Original Version)", "Violencia (Original Mix)",
+                                       "Violencia (Original)", "Violencia"])
+    def test_all_mean_the_original(self, title):
+        assert _normalize_title(title) == "violencia"
+
+    def test_other_versions_are_kept(self):
+        assert _normalize_title("Seduction (Vinyl Version)") == "seduction vinyl version"
+        assert _normalize_title("Track (Dub Version)") == "track dub version"

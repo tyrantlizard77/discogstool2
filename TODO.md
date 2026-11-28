@@ -19,12 +19,10 @@ and show the same test passing. Prefer real cached data (`tests/conftest.py`
   Across the collection, 6 releases gained correct matches (e.g. *State Of
   Mind*'s LA-4A and Noncompliant remixes), and no existing mapping changed.
 
-- [ ] **"(Original Version)" isn't treated like "(Original Mix)".**
-  - *Evidence:* r1500177 B1 "Violencia (Original Version)" normalises to
-    "violencia version" and scores 0.69 against Beatport's plain "Violencia"
-    (Beatport's own original). So it gets no BPM.
-  - *Cause:* only "original mix" and a bare "original" are stripped; "version" is left.
-  - *Test first:* r1500177 B1 matches Beatport "Violencia".
+- [x] **"(Original Version)" wasn't treated like "(Original Mix)".** Now stripped
+  alike. Tests were red first (`TestOriginalVersion`, and r1500177 B1 → plain
+  "Violencia"). Collection: *Violencia* B1 and *Wilmslow Road* A gained correct
+  matches, and nothing else changed.
 
 - [x] **`getLabelYear()` contradicted its own docstring.** The docstring promised
   `"2004 (2025)"` (original first); the code returns `"2025 (2004)"` (pressing
