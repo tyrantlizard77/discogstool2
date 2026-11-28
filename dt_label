@@ -1156,7 +1156,9 @@ def render_labels_for_release(release, args, profile, bpms=None):
         chunks = _chunk_tracks(flatten_discs(discs), profile, release,
                                is_compilation=is_compilation, bpms=bpms)
         for idx, chunk in enumerate(chunks):
-            suffix = "label" if idx == 0 else f"cont{idx}"
+            # "label_cont1", not "cont1": dt_server lists previews in filename
+            # order, and "cont1" sorted before "label" (same rule as split mode).
+            suffix = "label" if idx == 0 else f"label_cont{idx}"
             kw = _render_kwargs(chunk, profile, continuation=(idx > 0),
                                 release=release, is_compilation=is_compilation,
                                 bpms=bpms)

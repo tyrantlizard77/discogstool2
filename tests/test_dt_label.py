@@ -2069,3 +2069,27 @@ class TestArtistCreditOnLabel:
         rel = make_release(data)
         assert dt_label._resolve_track_text(rel.getTrack(0), 0, True) == \
             "Lucy & Ben Klock – Track 1"
+
+
+class TestPreviewFileOrder:
+    """dt_server lists preview PNGs in filename order, so the names must sort
+    the way the labels print.  Non-split used "label" then "cont1", and
+    "123_cont1.png" sorts *before* "123_label.png": the continuation opened
+    first.  (--split already uses "disc2" then "disc2_cont1".)"""
+
+    def _suffixes(self, split=False):
+        rel = make_release(_plain_release(60))    # too long for one continuous label
+        labels = dt_label.render_labels_for_release(
+            rel, argparse.Namespace(split=split), LABEL_PROFILES["dk22243"])
+        return [s for s, _ in labels]
+
+    def test_release_needs_a_continuation(self):
+        assert len(self._suffixes()) >= 2
+
+    def test_filenames_sort_in_print_order(self):
+        names = [f"123_{s}.png" for s in self._suffixes()]
+        assert sorted(names) == names
+
+    def test_split_filenames_sort_in_print_order(self):
+        names = [f"123_{s}.png" for s in self._suffixes(split=True)]
+        assert sorted(names) == names

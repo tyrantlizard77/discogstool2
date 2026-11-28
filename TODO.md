@@ -38,11 +38,9 @@ and show the same test passing. Prefer real cached data (`tests/conftest.py`
   `dt_collection` flag every multi-artist file as stale. Tests were red first
   (`TestArtistCredit`, `TestArtistCreditOnLabel`).
 
-- [ ] **Non-split previews open the continuation before the first label.**
-  - *Evidence:* `dt_server` lists preview PNGs sorted by filename, and
-    `{rid}_cont1.png` < `{rid}_label.png`. (Split mode was fixed: `disc2_cont1`
-    sorts after `disc2`.)
-  - *Test first:* a two-label preview's URLs come back as `label`, then `cont1`.
+- [x] **Non-split previews opened the continuation before the first label.**
+  Continuations are now `label_cont1`, which sorts after `label` (as split
+  mode's `disc2_cont1` does). Test was red first (`TestPreviewFileOrder`).
 
 ## Matching gaps (blank today, not wrong)
 
