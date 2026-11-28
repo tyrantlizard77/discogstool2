@@ -45,15 +45,24 @@ from beatport import (
 class _MockTrack:
     """Minimal DiscogsTrack-alike for testing."""
 
-    def __init__(self, title: str, position: str = "A1") -> None:
+    def __init__(self, title: str, position: str = "A1", duration: str = "",
+                 credits: list[dict] | None = None) -> None:
         self._title = title
         self._position = position
+        self._duration = duration
+        self._credits = credits or []
 
-    def getTitle(self) -> str:
+    def getTitle(self, synthesise: bool = True) -> str:
         return self._title
 
     def getPosition(self) -> str:
         return self._position
+
+    def getDuration(self) -> str:
+        return self._duration
+
+    def getTrackCredits(self) -> list[dict]:
+        return self._credits
 
 
 class _MockRelease:
@@ -100,6 +109,12 @@ class _MockRelease:
         if i >= len(self._tracks):
             raise IndexError(f"no track {i}")
         return self._tracks[i]
+
+    def getTotalTracks(self) -> int:
+        return len(self._tracks)
+
+    def getCdTrackIndices(self) -> set[int]:
+        return set()
 
 
 def _bp_track(
@@ -1448,3 +1463,239 @@ class TestVerifyBpmsAgreement:
         with patch.dict("sys.modules", _mock_essentia(256.0, 5.0)):
             result = _verify_bpms(_make_track_data(declared_bpm=128), self._cache())
         assert result[0]["bpm"] == 128
+
+
+# ─── _match_tracks on real releases ───────────────────────────────────────────
+#
+# Captured from the cache (Discogs tracklist + the matched Beatport release).
+# Discogs: (position, raw title, duration[, Remix/Edited By credits]).
+# Beatport: (name, mix_name, bpm, length_ms, id), in Beatport's order.
+
+# r38114823 'False LP A' formats=['Vinyl']
+FALSE_LP_A = dict(
+    formats=['Vinyl'],
+    discogs=[('A1', 'Untitled', '5:00'), ('A2', 'Untitled', '5:00'), ('A3', 'Untitled', '5:00'), ('A4', 'Untitled', '5:00'), ('B1', 'Untitled', '5:00'), ('B2', 'Untitled', '5:00'), ('B3', 'Untitled', '5:00'), ('B4', 'Untitled', '5:00'), ('C1', 'Untitled', '5:00'), ('C2', 'Untitled', '5:00'), ('C3', 'Untitled', '5:00'), ('C4', 'Untitled', '5:00'), ('D1', 'Untitled', '5:00'), ('D2', 'Untitled', '5:00'), ('D3', 'Untitled', '5:00'), ('D4', 'Untitled', '5:00')],
+    beatport=[('False LP A - 01', 'Original Mix', 67, 300000, 28881287), ('False LP A - 02', 'Original Mix', 133, 300012, 28881288), ('False LP A - 03', 'Original Mix', 111, 300142, 28881289), ('False LP A - 04', 'Original Mix', 96, 300000, 28881290), ('False LP A - 05', 'Original Mix', 130, 300018, 28881291), ('False LP A - 06', 'Original Mix', 84, 300028, 28881292), ('False LP A - 07', 'Original Mix', 106, 300000, 28881293), ('False LP A - 08', 'Original Mix', 151, 300000, 28881294), ('False LP A - 09', 'Original Mix', 96, 300000, 28881295), ('False LP A - 10', 'Original Mix', 108, 300009, 28881296), ('False LP A - 11', 'Original Mix', 130, 300000, 28881297), ('False LP A - 12', 'Original Mix', 128, 300000, 28881298), ('False LP A - 13', 'Original Mix', 145, 300011, 28881299), ('False LP A - 14', 'Original Mix', 126, 300109, 28881300), ('False LP A - 15', 'Original Mix', 108, 300257, 28881301), ('False LP A - 16', 'Original Mix', 91, 300000, 28881302)],
+)
+
+# r13593859 'Stormur' formats=['Vinyl', 'CD']
+STORMUR = dict(
+    formats=['Vinyl', 'CD'],
+    discogs=[('A1', 'Stormur Eitt', ''), ('A2', 'Stormur Tvö', ''), ('B1', 'Stormur Þrjú', ''), ('B2', 'Stormur Fjögur', ''), ('B3', 'Stormur Fimm', ''), ('C1', 'Stormur Sex', ''), ('C2', 'Stormur Sjö', ''), ('C3', 'Stormur Átta', ''), ('D1', 'Stormur Níu', ''), ('D2', 'Stormur Tíu', '')],
+    beatport=[('Stormur', 'Original Mix', 125, 468480, 14009904)],
+)
+
+# r1500177 'Violencia' formats=['Vinyl']
+VIOLENCIA = dict(
+    formats=['Vinyl'],
+    discogs=[('A1', 'Violencia', '', [{'role': 'Remix [Uncredited]', 'name': 'Kalon'}]), ('B1', 'Violencia (Original Version)', ''), ('B2', 'Violencia', '', [{'role': 'Remix [Uncredited]', 'name': 'Function'}])],
+    beatport=[('Violencia', 'Kalon Mix', 128, 389714, 708699), ('Violencia', 'Original Mix', 125, 293154, 708700), ('Violencia', 'Function Mix', 78, 364164, 708701)],
+)
+
+# r27795390 'Feed-Forward' formats=['Vinyl', 'Box Set']
+FEED_FORWARD = dict(
+    formats=['Vinyl', 'Box Set'],
+    discogs=[('A1', 'Immolare (First)', '2:14'), ('A2', 'Immolare (Main)', '7:00'), ('A3', 'Immolare (Final)', '2:20'), ('B1', 'Grey Cut Out', '5:31'), ('B2', 'Hunting Lodge', '6:28'), ('C1', 'Falling The Same Way', '6:47'), ('C2', 'Svar', '5:16'), ('D1', 'Double Day', '5:50'), ('D2', 'Speed + Sound (Endless)', '6:28'), ('E1', '7" Untitled', '4:45'), ('E2', '7" Untitled', '3:42'), ('F', 'Surrender To The Unknown', '8:02')],
+    beatport=[('Immolare (First-Main-Final)', 'Original Mix', 102, 704436, 17952579), ('Grey Cut Out', 'Original Mix', 78, 334379, 17952581), ('Hunting Lodge', 'Original Mix', 126, 390877, 17952582), ('Falling The Same Way', 'Original Mix', 94, 410491, 17952583), ('Svar', 'Original Mix', 65, 318030, 17952584), ('Double Day', 'Original Mix', 128, 352539, 17952585), ('Speed + Sound (Endless)', 'Original Mix', 125, 390001, 17952586), ('7" Untitled', '1', 126, 285478, 17952587), ('7" Untitled', '2', 73, 222080, 17952588), ('Surrender to the Unknown', 'Original Mix', 130, 481711, 17952589)],
+)
+
+# r14520777 'Contact In Tokyo' formats=['Vinyl']
+CONTACT_IN_TOKYO = dict(
+    formats=['Vinyl'],
+    discogs=[('A1', 'Part I', ''), ('B1', 'Part II', ''), ('C1', 'Part III', ''), ('D1', 'Part IV', '')],
+    beatport=[('Part 1', 'Original Mix', 123, 955739, 12941446), ('Part 2', 'Original Mix', 123, 938000, 12941447), ('Part 3', 'Original Mix', 123, 924173, 12941448), ('Part 4', 'Original Mix', 123, 892823, 12941449)],
+)
+
+# r8453546 'Transport' formats=['Vinyl']
+TRANSPORT = dict(
+    formats=['Vinyl'],
+    discogs=[('A1', 'Transport', '7:28'), ('A2', 'Odyssey', '7:27'), ('B1', 'Lightyears', '6:07'), ('B2', '2600', '6:44'), ('C1', 'Merkur', '4:09'), ('C2', 'Riod', '9:14'), ('D1', 'Zeolites', '10:30'), ('D2', 'Untitled', '')],
+    beatport=[('Transport', 'Original Mix', 103, 448000, 7869085), ('Lightyears', 'Original Mix', 128, 367000, 7869086), ('Odyssey', 'Original Mix', 121, 447000, 7869087), ('Riod', 'Original Mix', 128, 554000, 7869088), ('Merkur', 'Original Mix', 96, 249000, 7869089), ('2600', 'Original Mix', 125, 404000, 7869090), ('Zeolites', 'Original Mix', 111, 630000, 7869091)],
+)
+
+# r21560 'Screw The Roses' formats=['Vinyl']
+SCREW_THE_ROSES = dict(
+    formats=['Vinyl'],
+    discogs=[('A1', 'Prowler', ''), ('A2', 'Another Body', ''), ('B1', 'Exhibit', ''), ('B2', '(Send The Dogs)', ''), ('B3', 'Shaper Of The Unknown', ''), ('B4', 'Untitled', '')],
+    beatport=[('Prowler', 'Original Mix', 67, 460846, 5635314), ('Another Body', 'Original Mix', 129, 189539, 5635315), ('Untitled 1', 'Original Mix', 0, 60000, 5635316), ('Exhibit', 'Original Mix', 84, 381384, 5635317), ('Send the Dogs', 'Original Mix', None, 20900, 5635319), ('Shaper of the Unknown', 'Original Mix', 134, 327342, 5635320), ('Untitled 2', 'Original Mix', None, 26833, 5635321)],
+)
+
+# r38807421 'ASC presents Space Time Continuum' formats=['Box Set', 'Vinyl', 'CD']
+ASC_SPACE_TIME = dict(
+    formats=['Box Set', 'Vinyl', 'CD'],
+    discogs=[('A1', 'Blanket Of Stars', '6:34'), ('A2', 'Ceres', '8:08'), ('B1', 'Age Of Innocence', '5:36'), ('B2', 'Voice Of The Moon', '8:32'), ('C1', 'Make A Difference', '6:42'), ('C2', 'Dream Sequence', '7:24'), ('D1', 'Subspace', '8:16'), ('D2', 'Tacit Knowing', '5:48'), ('E1', 'Numbers Station', '6:56'), ('E2', 'Density Wave', '7:24'), ('F1', 'New Tropics', '6:07'), ('F2', 'Destiny', '8:32'), ('1', 'New Tropics', ''), ('2', 'Make A Difference', ''), ('3', 'Numbers Station', ''), ('4', 'Subspace', ''), ('5', 'Ceres', ''), ('6', 'Age Of Innocence', ''), ('7', 'Tacit Knowing', ''), ('8', 'Dream Sequence', ''), ('9', 'Voice Of The Moon', ''), ('10', 'Blanket Of Stars', ''), ('11', 'Density Wave', ''), ('12', 'Destiny', '')],
+    beatport=[('Blanket Of Stars', 'Original Mix', 159, 384380, 30785841), ('Ceres', 'Original Mix', 160, 486683, 30785842), ('Age Of Innocence', 'Original Mix', 160, 338431, 30785843), ('Voice Of The Moon', 'Original Mix', 160, 511107, 30785844), ('Make A Difference', 'Original Mix', 158, 402952, 30785845), ('Dream Sequence', 'Original Mix', 160, 472349, 30785846), ('Subspace', 'Original Mix', 160, 497758, 30785847), ('Tacit Knowing', 'Original Mix', 160, 348677, 30785848), ('Numbers Station', 'Original Mix', 160, 415978, 30785849), ('Density Wave', 'Original Mix', 160, 445226, 30785850), ('New Tropics', 'Original Mix', 160, 368715, 30785851), ('Destiny', 'Original Mix', 160, 504685, 30785852)],
+)
+
+
+# r2595137 'Most Of This Moment (Isolée Remixes)'
+MOST_OF_THIS_MOMENT = dict(
+    formats=['Vinyl'],
+    discogs=[('A', 'Most Of This Moment (Isolée Remix)', '9:00'), ('B', 'Most Of This Moment (Isolée Dub)', '8:19')],
+    beatport=[('Most Of This Moment feat. Holly Backler', 'Isolée Mix', 117, 537584, 21815593), ('Most Of This Moment feat. Holly Backler', 'Tuff City Kids Mix', 117, 457902, 21815594), ('Most Of This Moment feat. Holly Backler', 'Blakkat Mix', 123, 384055, 21815595), ('Most Of This Moment feat. Holly Backler', 'Isolée Dub Mix', 117, 499786, 21815596)],
+)
+
+from conftest import make_release  # noqa: E402
+
+
+def _real_release(fx):
+    tracklist = []
+    for row in fx["discogs"]:
+        pos, title, dur = row[:3]
+        t = {"position": pos, "title": title, "duration": dur, "type_": "track"}
+        if len(row) > 3:
+            t["extraartists"] = [dict(c, id=0) for c in row[3]]
+        tracklist.append(t)
+    rel = make_release({
+        "title": "Fixture", "artists": [{"name": "Artist", "id": 1}],
+        "labels": [{"name": "Label", "catno": "CAT1"}],
+        "formats": [{"name": f} for f in fx["formats"]],
+        "tracklist": tracklist,
+    })
+    bp = [_bp_track(n, bpm, length, mix, track_id=tid, sample_url=f"https://x/{tid}.mp3")
+          for n, mix, bpm, length, tid in fx["beatport"]]
+    return rel, bp
+
+
+def _mapping(fx):
+    """{Discogs position: Beatport index} as _match_tracks decides it."""
+    rel, bp = _real_release(fx)
+    index_of = {str(t["id"]): j for j, t in enumerate(bp)}
+    return {rel.getTrack(i).getPosition(): index_of[v["beatport_track_id"]]
+            for i, v in _match_tracks(rel, bp).items()}
+
+
+class TestMatchTracksOneToOne:
+    def test_false_lp_a_sixteen_untitled_tracks_map_in_order(self):
+        """r38114823: 16 "Untitled" vinyl tracks, Beatport "False LP A - 01..16"
+        (Bandcamp confirms the order).  Tracks 01–04 used to be reused for
+        every side, so B1–D4 printed A1–A4's BPMs."""
+        m = _mapping(FALSE_LP_A)
+        positions = [f"{s}{n}" for s in "ABCD" for n in range(1, 5)]
+        assert [m[p] for p in positions] == list(range(16))
+
+    def test_false_lp_a_bpms_are_all_its_own(self):
+        rel, bp = _real_release(FALSE_LP_A)
+        bpms = [_match_tracks(rel, bp)[i]["bpm"] for i in range(16)]
+        assert bpms == [t[2] for t in FALSE_LP_A["beatport"]]
+
+    def test_no_beatport_track_is_used_twice(self):
+        for fx in (FALSE_LP_A, VIOLENCIA, FEED_FORWARD, CONTACT_IN_TOKYO,
+                   TRANSPORT, SCREW_THE_ROSES, ASC_SPACE_TIME):
+            used = list(_mapping(fx).values())
+            assert len(used) == len(set(used))
+
+    def test_single_matched_to_an_album_is_rejected(self):
+        """r13593859: a one-track Beatport single against a ten-track album.
+        Every vinyl track used to print the single's BPM; one-to-one leaves
+        1 of 10 matched, and the coverage gate rejects the release."""
+        rel, bp = _real_release(STORMUR)
+        assert _match_tracks(rel, bp) == {}
+
+    def test_identical_titles_told_apart_by_remix_credits(self):
+        """r1500177: A1 and B2 are both "Violencia"; their credits (Kalon,
+        Function) name the Beatport mixes.  Both used to get the plain mix."""
+        m = _mapping(VIOLENCIA)
+        names = [t[0] + (f" ({t[1]})" if t[1] else "") for t in VIOLENCIA["beatport"]]
+        assert "Kalon" in names[m["A1"]]
+        assert "Function" in names[m["B2"]]
+        # B1 "Violencia (Original Version)" normalises to "violencia version",
+        # 0.69 against the plain "Violencia" — unmatched before and after.
+        assert "B1" not in m
+
+    def test_cheap_and_deep_remixes(self, cheap_and_deep):
+        """r3854655: both remixes are titled "Words, Breaths & Pauses Remix"."""
+        bp = [_bp_track("Words, Breaths & Pauses", 124, mix_name="Norman Nodge Remix", track_id=1),
+              _bp_track("Words, Breaths & Pauses", 120, mix_name="Jonsson/Alter Remix", track_id=2),
+              _bp_track("Beautiful", 126, track_id=3)]
+        r = _match_tracks(cheap_and_deep, bp)
+        assert (r[0]["bpm"], r[1]["bpm"], r[2]["bpm"]) == (124, 120, 126)
+
+    def test_ties_keep_tracklist_order(self):
+        """r27795390: two '7" Untitled' against Beatport "(1)" and "(2)".
+        Discogs splits "Immolare" into three tracks, so position *distance*
+        would have swapped them; order-preserving tie-breaks don't."""
+        m = _mapping(FEED_FORWARD)
+        assert (m["E1"], m["E2"]) == (7, 8)
+
+    def test_ties_go_to_the_closest_duration_first(self):
+        """r2595137: every Beatport title normalises to "most of this moment"
+        (the feat. stripper also eats the mix name), so all four tie.  B, the
+        8:19 Isolée Dub, must take the 8:19 track (#3) — tracklist order alone
+        would hand it #1, the 7:37 Tuff City Kids Mix."""
+        assert _mapping(MOST_OF_THIS_MOMENT) == {"A": 0, "B": 3}
+
+    def test_roman_numerals_match_digits(self):
+        """r14520777: "Part I–IV" against Beatport "Part 1–4".  "Part III" vs
+        "Part 3" scored 0.71, under the 0.72 threshold."""
+        assert _mapping(CONTACT_IN_TOKYO) == {"A1": 0, "B1": 1, "C1": 2, "D1": 3}
+
+    def test_cd_tracks_are_not_matched(self):
+        """r38807421 (3×12" + CD): the CD repeats every vinyl title; only the
+        vinyl tracks are matched, each to its own Beatport track."""
+        m = _mapping(ASC_SPACE_TIME)
+        assert set(m) == {f"{s}{n}" for s in "ABCDEF" for n in (1, 2)}
+        assert sorted(m.values()) == list(range(12))
+
+    def test_cd_listed_first_cannot_take_the_vinyl_match(self):
+        """Exclusion matters when a CD track would otherwise win the tie:
+        listed first, same title, it takes the Beatport track by order and
+        the vinyl track — the one that prints — gets nothing."""
+        rel = make_release({"title": "X", "artists": [{"name": "A"}], "labels": [],
+                            "formats": [{"name": "Vinyl"}, {"name": "CD"}],
+                            "tracklist": [{"position": p, "title": "Song", "duration": "",
+                                           "type_": "track"} for p in ("1", "A1")]})
+        result = _match_tracks(rel, [_bp_track("Song", 128, 300_000, track_id=9)])
+        assert set(result) == {1}
+
+    def test_lone_untitled_without_a_free_partner_stays_blank(self):
+        """r8453546: D2 "Untitled" with all seven Beatport tracks taken by
+        titled tracks.  It used to get "Transport"'s BPM."""
+        assert "D2" not in _mapping(TRANSPORT)
+
+    def test_ambiguous_untitled_stays_blank(self):
+        """r21560: one Discogs "Untitled" against two Beatport ones ("Untitled
+        1", "Untitled 2").  Only the shared word matches — a guess."""
+        assert "B4" not in _mapping(SCREW_THE_ROSES)
+
+    def test_titled_tracks_still_match_by_title(self):
+        m = _mapping(TRANSPORT)
+        assert m == {"A1": 0, "A2": 2, "B1": 1, "B2": 5, "C1": 4, "C2": 3, "D1": 6}
+
+
+class TestUntitledPairingByOrder:
+    def _rel(self, discogs, bp_names, durations=None):
+        tracklist = [{"position": p, "title": t, "duration": d, "type_": "track"}
+                     for (p, t), d in zip(discogs, durations or [""] * len(discogs))]
+        rel = make_release({"title": "X", "artists": [{"name": "A"}], "labels": [],
+                            "tracklist": tracklist})
+        return rel, [_bp_track(n, 120 + j, 300_000, track_id=j) for j, n in enumerate(bp_names)]
+
+    def test_equal_counts_pair_in_order(self):
+        rel, bp = self._rel([("A", "Untitled"), ("B", "Untitled")], ["MOI006 A", "MOI006 B"])
+        r = _match_tracks(rel, bp)
+        assert (r[0]["bpm"], r[1]["bpm"]) == (120, 121)
+
+    def test_unequal_counts_do_not_pair(self):
+        rel, bp = self._rel([("A", "Untitled"), ("B", "Untitled")], ["Xa", "Xb", "Xc"])
+        assert _match_tracks(rel, bp) == {}
+
+    def test_disagreeing_durations_block_pairing(self):
+        rel, bp = self._rel([("A", "Untitled"), ("B", "Untitled")], ["Xa", "Xb"],
+                            durations=["5:00", "9:30"])
+        assert _match_tracks(rel, bp) == {}
+
+    def test_agreeing_durations_allow_pairing(self):
+        rel, bp = self._rel([("A", "Untitled"), ("B", "Untitled")], ["Xa", "Xb"],
+                            durations=["5:05", "4:50"])
+        assert len(_match_tracks(rel, bp)) == 2
+
+
+class TestNormalizeRomanNumerals:
+    @pytest.mark.parametrize("title,expected", [
+        ("Part III", "part 3"), ("Part IV", "part 4"), ("Chapter XII", "chapter 12"),
+        ("I Feel Love", "1 feel love"),      # symmetric on both sides, so harmless
+        ("Vivid", "vivid"), ("Mix", "mix"),  # words merely containing numerals
+    ])
+    def test_cases(self, title, expected):
+        assert _normalize_title(title) == expected

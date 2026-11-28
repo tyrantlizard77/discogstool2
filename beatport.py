@@ -42,7 +42,7 @@ import requests
 import util
 
 if TYPE_CHECKING:
-    from client_interface import DiscogsRelease
+    from client_interface import DiscogsRelease, DiscogsTrack
 
 log = logging.getLogger(__name__)
 
@@ -119,6 +119,11 @@ TRACK_MIN_SCORE: float = 0.72
 
 # Minimum fraction of Discogs tracks that must match a Beatport track
 TRACK_COVERAGE_MIN: float = 0.30
+
+# Untitled Discogs tracks left over after title matching are paired with the
+# leftover Beatport tracks in tracklist order — but only when both durations
+# are known to agree within this many seconds (or aren't known).
+UNTITLED_ORDER_MAX_GAP_S: float = 15.0
 
 # Year-difference handling.
 # Within YEAR_HARD_MAX years: score is penalised by YEAR_PENALTY_FACTOR per
@@ -249,7 +254,14 @@ def _normalize_title(title: str) -> str:
     # Collapse non-word chars
     title = re.sub(r"[^\w\s]", " ", title)
     title = re.sub(r"\s+", " ", title).strip()
-    return title
+    # Roman numerals as whole words → digits, so "Part III" meets Beatport's
+    # "Part 3" (0.71 → 1.00; 0.71 was below TRACK_MIN_SCORE).  Applied to
+    # both sides of every comparison, so an existing exact match can't break.
+    return " ".join(_ROMAN.get(w, w) for w in title.split())
+
+
+_ROMAN = {r: str(n) for n, r in enumerate(
+    ("i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii"), 1)}
 
 
 def _normalize_catno(catno: str) -> str:
@@ -1358,27 +1370,76 @@ def _fetch_full_release(
     return release
 
 
+def _duration_secs(text: str | None) -> float | None:
+    """'6:26' or '1:02:03' → seconds; None if blank or unparseable."""
+    m = re.fullmatch(r"(?:(\d+):)?(\d+):(\d\d)", (text or "").strip())
+    if not m:
+        return None
+    h, mins, secs = m.groups()
+    return int(h or 0) * 3600 + int(mins) * 60 + int(secs)
+
+
+def _matching_title(track: "DiscogsTrack", duplicated: set[str]) -> tuple[str, bool]:
+    """The title a Discogs track is matched by, and whether it is bare "Untitled".
+
+    - The raw title, not getTitle()'s synthesised one: that turns "Untitled"
+      into "{release title} {position}", which is ~92% similar to *every*
+      Beatport title sharing the release name (r38114823, False LP A).
+    - A bare "Untitled" becomes "untitled {position}", which meets Beatport's
+      own "Untitled A1" / "A1 Untitled" naming and borrows nothing else.
+    - A title used by more than one track on the release gets the track's
+      Remix / Edited By credit names appended — the only thing that tells
+      "Words, Breaths & Pauses Remix" (Norman Nodge) from the other one
+      (Jonsson/Alter) when Beatport names the remixer.
+    """
+    raw = track.getTitle(synthesise=False) or ""
+    if _normalize_title(raw) == "untitled":
+        return f"untitled {track.getPosition()}", True
+    if raw in duplicated:
+        names = [c["name"] for c in track.getTrackCredits()
+                 if c["role"].split("[")[0].strip() in ("Remix", "Edited By")]
+        if names:
+            return f"{raw} {' '.join(names)}", False
+    return raw, False
+
+
 def _match_tracks(
     discogs_release: "DiscogsRelease",
     beatport_tracks: list[BeatportTrack],
 ) -> dict[int, dict[str, int | None]]:
-    """Fuzzy-match Discogs tracks to Beatport tracks by title.
+    """Match Discogs tracks to Beatport tracks, each Beatport track at most once.
 
-    Returns a dict: {discogs_track_index (0-based): {"bpm": int|None, "duration_ms": int|None,
-    "sample_url": str|None, "beatport_track_id": str|None}}.
-    Includes an entry whenever title similarity >= TRACK_MIN_SCORE and at least
-    one of bpm or duration_ms is available.  The ``sample_url`` and
-    ``beatport_track_id`` keys are transient — consumed by ``_verify_bpms()``
-    and stripped before returning to callers.
+    Returns a dict: {discogs_track_index (0-based): {"bpm": int|None,
+    "duration_ms": int|None, "sample_url": str|None, "beatport_track_id":
+    str|None}} for every matched track with a BPM or duration.  The
+    ``sample_url`` and ``beatport_track_id`` keys are transient — consumed by
+    ``_verify_bpms()`` and stripped before returning to callers.
 
-    Digital releases on Beatport may have different track orders and
-    exclusive tracks compared to the vinyl release on Discogs.
-    We match by title similarity rather than position.
+    Digital releases on Beatport may order tracks differently and add or drop
+    some, so titles decide, not position:
+
+    1. Every Discogs × Beatport pair is scored by title similarity, and pairs
+       are taken best-first with **each track on either side used at most
+       once**.  Matching each Discogs track independently used to let one
+       Beatport track serve several: on r38114823 Beatport's tracks 01–04
+       went to A1–A4, B1–B4, C1–C4 *and* D1–D4, so 12 tracks printed another
+       track's BPM.  32 vinyl tracks across the collection were affected.
+    2. Ties (scores equal to 0.01) go to the closest **duration**, then keep
+       **tracklist order** — not position distance, which misleads when one
+       side splits a track (r27795390 lists "Immolare" as three tracks).
+    3. Bare "Untitled" tracks still unmatched are paired with the leftover
+       Beatport tracks in order, but only when the two counts are equal and no
+       known durations disagree (``UNTITLED_ORDER_MAX_GAP_S``).  Otherwise
+       they stay unmatched: a blank beats a guess.
+
+    CD tracks of a vinyl+CD release (``getCdTrackIndices``) are left out: they
+    repeat vinyl titles and could take the vinyl track's match.
+
+    The coverage gate then rejects the whole match if too few tracks matched,
+    which catches a wrong Beatport release (r13593859: a one-track single
+    matched to a ten-track album).
     """
-    result: dict[int, dict[str, int | None]] = {}
-
-    # Build normalized Beatport track list once
-    bp_normalized = []
+    bp_list = []
     for bt in beatport_tracks:
         if bt is None:
             continue
@@ -1389,79 +1450,96 @@ def _match_tracks(
             combined = f"{name} ({mix})"
         else:
             combined = name
-        bpm        = bt.get("bpm")
-        length_ms  = bt.get("length_ms")
-        sample_url = bt.get("sample_url")
-        track_id   = bt.get("id")
-        bp_normalized.append((_normalize_title(combined), bpm, length_ms, sample_url, track_id))
+        length_ms = bt.get("length_ms")
+        bp_list.append({
+            "title":     _normalize_title(combined),
+            "bpm":       bt.get("bpm"),
+            "length_ms": length_ms,
+            "secs":      length_ms / 1000 if length_ms else None,
+            "sample_url": bt.get("sample_url"),
+            "id":        bt.get("id"),
+        })
 
-    # Collect Discogs tracks
-    discogs_tracks = []
-    for i in range(200):
-        try:
-            t = discogs_release.getTrack(i)
-            if t is None:
-                break
-            discogs_tracks.append((i, t))
-        except Exception:
-            break
+    cd_tracks = discogs_release.getCdTrackIndices()
+    discogs_tracks = [(i, discogs_release.getTrack(i))
+                      for i in range(discogs_release.getTotalTracks())
+                      if i not in cd_tracks]
+    raw_titles = [t.getTitle(synthesise=False) for _, t in discogs_tracks]
+    duplicated = {t for t in raw_titles if t and raw_titles.count(t) > 1}
 
-    # title_matched counts ALL discogs tracks whose title matched a Beatport track
-    # (regardless of whether BPM/duration was available).  This is what we use for
-    # the coverage gate — we want to detect a wrong release, not punish releases
-    # where Beatport simply hasn't filled in BPM values.
-    title_matched_count = 0
-
+    candidates = []   # (discogs index, track, normalised title, is untitled, secs)
     for idx, dt in discogs_tracks:
-        dt_title = _normalize_title(dt.getTitle() or "")
-        if not dt_title:
+        title, untitled = _matching_title(dt, duplicated)
+        candidates.append((idx, dt, _normalize_title(title), untitled,
+                           _duration_secs(dt.getDuration())))
+
+    # 1–2: best pairs first, one-to-one.
+    pairs = []
+    for d_order, (_idx, _dt, d_title, untitled, d_secs) in enumerate(candidates):
+        if not d_title:
             continue
+        scores = [_similarity(d_title, bt["title"]) for bt in bp_list]
+        # A bare "Untitled" scores ~0.86 against *any* Beatport "Untitled N"
+        # on the shared word alone.  Only its position token ("a1") can say
+        # which, so it matches by title only when one Beatport track clearly
+        # scores best; otherwise it is left to step 3 (r21560: one Discogs
+        # "Untitled" against two Beatport ones would have been a guess).
+        if untitled:
+            top = sorted((round(x, 2) for x in scores), reverse=True)
+            if len(top) > 1 and top[0] == top[1]:
+                continue
+        for b_order, bt in enumerate(bp_list):
+            score = scores[b_order]
+            if score < TRACK_MIN_SCORE:
+                continue
+            gap = abs(d_secs - bt["secs"]) if d_secs and bt["secs"] else float("inf")
+            pairs.append((-round(score, 2), gap, d_order, b_order, score))
+    pairs.sort()
 
-        best_score:      float      = 0.0
-        best_bpm:        int | None = None
-        best_length_ms:  int | None = None
-        best_sample_url: str | None = None
-        best_track_id:   int | None = None
+    assigned: dict[int, tuple[int, float, str]] = {}   # d_order → (b_order, score, how)
+    used_bp: set[int] = set()
+    for _neg, _gap, d_order, b_order, score in pairs:
+        if d_order in assigned or b_order in used_bp:
+            continue
+        assigned[d_order] = (b_order, score, "title")
+        used_bp.add(b_order)
 
-        for bp_title, bp_bpm, bp_length_ms, bp_sample_url, bp_track_id in bp_normalized:
-            score = _similarity(dt_title, bp_title)
-            if score > best_score:
-                best_score      = score
-                best_bpm        = bp_bpm
-                best_length_ms  = bp_length_ms
-                best_sample_url = bp_sample_url
-                best_track_id   = bp_track_id
+    # 3: leftover bare-"Untitled" tracks, in order, when it is unambiguous.
+    left_d = [d for d, c in enumerate(candidates) if c[3] and d not in assigned]
+    left_b = [b for b in range(len(bp_list)) if b not in used_bp]
+    if left_d and len(left_d) == len(left_b):
+        compatible = all(
+            not (candidates[d][4] and bp_list[b]["secs"])
+            or abs(candidates[d][4] - bp_list[b]["secs"]) <= UNTITLED_ORDER_MAX_GAP_S
+            for d, b in zip(left_d, left_b))
+        if compatible:
+            for d, b in zip(left_d, left_b):
+                assigned[d] = (b, 0.0, "untitled, by order")
+                used_bp.add(b)
 
-        if best_score >= TRACK_MIN_SCORE:
-            title_matched_count += 1
-            if best_bpm is not None or best_length_ms is not None:
-                result[idx] = {
-                    "bpm":               int(best_bpm) if best_bpm is not None else None,
-                    "duration_ms":       int(best_length_ms) if best_length_ms is not None else None,
-                    "sample_url":        best_sample_url,
-                    "beatport_track_id": str(best_track_id) if best_track_id is not None else None,
-                }
-                log.debug(
-                    "Track match: [%d] %r → bpm=%s dur_ms=%s (score=%.2f)",
-                    idx,
-                    dt.getTitle(),
-                    result[idx]["bpm"],
-                    result[idx]["duration_ms"],
-                    best_score,
-                )
-            else:
-                log.debug(
-                    "Track match: [%d] %r → no BPM/duration on Beatport (score=%.2f)",
-                    idx,
-                    dt.getTitle(),
-                    best_score,
-                )
+    result: dict[int, dict[str, int | None]] = {}
+    for d_order, (b_order, score, how) in sorted(assigned.items()):
+        idx, dt = candidates[d_order][0], candidates[d_order][1]
+        bt = bp_list[b_order]
+        if bt["bpm"] is None and bt["length_ms"] is None:
+            log.debug("Track match: [%d] %r → no BPM/duration on Beatport (%s)",
+                      idx, dt.getTitle(), how)
+            continue
+        result[idx] = {
+            "bpm":               int(bt["bpm"]) if bt["bpm"] is not None else None,
+            "duration_ms":       int(bt["length_ms"]) if bt["length_ms"] is not None else None,
+            "sample_url":        bt["sample_url"],
+            "beatport_track_id": str(bt["id"]) if bt["id"] is not None else None,
+        }
+        log.debug("Track match: [%d] %r → Beatport #%d bpm=%s dur_ms=%s (%s, score=%.2f)",
+                  idx, dt.getTitle(), b_order, result[idx]["bpm"],
+                  result[idx]["duration_ms"], how, score)
 
-    # Coverage gate: reject if too few Discogs tracks title-matched a Beatport
-    # track.  This catches a wrong release match, not missing BPM data.
-    if discogs_tracks:
-        coverage = title_matched_count / len(discogs_tracks)
-        if coverage < TRACK_COVERAGE_MIN and len(discogs_tracks) >= 4:
+    # Coverage gate: reject if too few Discogs tracks matched a Beatport track
+    # (BPM or not).  This catches a wrong release match, not missing BPM data.
+    if candidates:
+        coverage = len(assigned) / len(candidates)
+        if coverage < TRACK_COVERAGE_MIN and len(candidates) >= 4:
             log.warning(
                 "Track title coverage too low (%.0f%% < %.0f%%), "
                 "release match probably wrong — discarding BPM data",

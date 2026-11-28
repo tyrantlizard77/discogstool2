@@ -513,6 +513,36 @@ class DiscogsRelease:
         names = (_text(f.get("name")) for f in self.data.get("formats") or [])
         return [n for n in names if n]
 
+    def getCdTrackIndices(self) -> set[int]:
+        """Indices of the CD tracks on a vinyl+CD release.
+
+        Discogs doesn't say which medium a track is on, so this goes by
+        position.  On a release whose formats include both Vinyl and CD, a
+        track is on the CD if its position has no side letter ("1", "12") or
+        starts with "CD" ("CD1", "CD-1", "CD1-1") — the three styles across
+        every vinyl+CD release in a ~1,170-release collection.
+
+        Labels leave these tracks off, and Beatport track matching ignores
+        them: a CD track usually repeats a vinyl title ("1 New Tropics" next to
+        F1 "New Tropics") and could otherwise take the vinyl track's match.
+
+        Nothing is returned unless the release has both formats, so vinyl-only
+        and CD-only releases are untouched.  If every track would qualify,
+        nothing is returned either: that means the rule misread the
+        tracklist.  CD tracks written with vinyl letters ("E1") can't be told
+        apart.
+        """
+        if not {"Vinyl", "CD"} <= set(self.getFormats()):
+            return set()
+        n = self.getTotalTracks()
+        cd = set()
+        for i in range(n):
+            m = _SIDE_RE.match(self.getTrack(i).getPosition())
+            side = m.group(1).upper() if m else ""
+            if side in ("", "CD"):
+                cd.add(i)
+        return cd if len(cd) < n else set()
+
     def getGenre(self) -> str:
         genres = [_text(g) for g in self.data.get("styles") or []]
         if not any(genres):

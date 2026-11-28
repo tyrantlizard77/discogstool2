@@ -822,6 +822,31 @@ class TestGetFormats:
         assert make_release(_make_release_data(formats=[{"name": None}])).getFormats() == []
 
 
+class TestGetCdTrackIndices:
+    """Shared by labels (leave CD tracks off) and Beatport matching (ignore them)."""
+
+    def _rel(self, positions, formats=("Vinyl", "CD")):
+        return make_release(_make_release_data(
+            formats=[{"name": f} for f in formats],
+            tracklist=[{"title": f"T {p}", "position": p, "type_": "track", "duration": ""}
+                       for p in positions]))
+
+    @pytest.mark.parametrize("cd", [["1", "2"], ["CD1", "CD2"], ["CD-1"], ["CD1-1", "CD1-10"]])
+    def test_position_styles(self, cd):
+        rel = self._rel(["A1", "B1"] + cd)
+        assert rel.getCdTrackIndices() == set(range(2, 2 + len(cd)))
+
+    def test_needs_both_formats(self):
+        for formats in (("Vinyl",), ("CD",), ("Vinyl", "Cassette")):
+            assert self._rel(["A1", "1"], formats).getCdTrackIndices() == set()
+
+    def test_nothing_if_no_vinyl_would_remain(self):
+        assert self._rel(["1", "2", "3"]).getCdTrackIndices() == set()
+
+    def test_no_cd_tracks_listed(self):
+        assert self._rel(["A1", "B1"]).getCdTrackIndices() == set()
+
+
 class TestArtistIds:
     def test_release_artist_ids(self, cheap_and_deep):
         assert cheap_and_deep.getArtistIds() == {1563065}
