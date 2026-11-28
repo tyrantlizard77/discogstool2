@@ -7,13 +7,11 @@ and show the same test passing. Prefer real cached data (`tests/conftest.py`
 
 ## Bugs
 
-- [ ] **Discogs catno placeholder "none" is treated as a real catalogue number.**
-  - *Evidence:* r38114823 prints "False Aralia **[none]**". `CatnoMatcher` searched
-    Beatport for `catno='none'` (`beatport.log`). 2 of 1,260 cached releases.
-  - *Cause:* `getCatno()` returns Discogs' "none" verbatim. `CatnoMatcher`'s
-    `if not catno` guard doesn't catch it.
-  - *Test first:* a release with `catno: "none"` → `getCatno() == ""`, so the
-    label shows no `[none]` and CatnoMatcher skips rather than searching.
+- [x] **Discogs catno placeholder "none" was treated as a real catalogue number.**
+  r38114823 printed "[none]", and CatnoMatcher searched Beatport for "none".
+  `getCatno()` now drops the placeholder. Tests were red first (`TestCatnoPlaceholder`
+  in test_client_interface and test_beatport,
+  `test_catno_placeholder_none_is_not_printed`).
 
 - [ ] **The "feat." stripper in `_normalize_title` deletes the mix name.**
   - *Evidence:* r2595137. All four Beatport versions, e.g. "Most Of This Moment

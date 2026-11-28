@@ -847,6 +847,25 @@ class TestGetCdTrackIndices:
         assert self._rel(["A1", "B1"]).getCdTrackIndices() == set()
 
 
+class TestCatnoPlaceholder:
+    """Discogs writes "none" when a release has no catalogue number
+    (r38114823 False LP A).  It must read as no catalogue number."""
+
+    @pytest.mark.parametrize("value", ["none", "None", "NONE", " none "])
+    def test_placeholder_is_blank(self, value):
+        rel = make_release(_make_release_data(labels=[{"name": "False Aralia", "catno": value}]))
+        assert rel.getCatno() == ""
+
+    def test_placeholder_skipped_among_real_catnos(self):
+        rel = make_release(_make_release_data(labels=[
+            {"name": "A", "catno": "none"}, {"name": "B", "catno": "B001"}]))
+        assert rel.getCatno() == "B001"
+
+    def test_real_catno_containing_none_is_kept(self):
+        rel = make_release(_make_release_data(labels=[{"name": "A", "catno": "NONE001"}]))
+        assert rel.getCatno() == "NONE001"
+
+
 class TestArtistIds:
     def test_release_artist_ids(self, cheap_and_deep):
         assert cheap_and_deep.getArtistIds() == {1563065}

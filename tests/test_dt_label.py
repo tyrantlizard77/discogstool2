@@ -1860,6 +1860,11 @@ class TestEmptyLabelList:
         """Guard for the test above: with a label present that band has ink."""
         assert self._meta_ink([{"name": "Some Label", "catno": "SL001"}]) > 500
 
+    def test_catno_placeholder_none_is_not_printed(self):
+        """r38114823 printed "False Aralia [none]"."""
+        assert (self._meta_ink([{"name": "False Aralia", "catno": "none"}])
+                == self._meta_ink([{"name": "False Aralia", "catno": ""}]))
+
     def test_catno_without_label(self):
         assert self._meta_ink([{"name": "", "catno": "SL001"}]) > 100
 

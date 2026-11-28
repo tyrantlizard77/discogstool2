@@ -1699,3 +1699,17 @@ class TestNormalizeRomanNumerals:
     ])
     def test_cases(self, title, expected):
         assert _normalize_title(title) == expected
+
+
+
+class TestCatnoPlaceholder:
+    def test_catno_matcher_does_not_search_for_none(self):
+        """r38114823: CatnoMatcher searched Beatport for catno='none'."""
+        from beatport import CatnoMatcher
+        rel = make_release({"title": "False LP A", "artists": [{"name": "Topdown Dialectic"}],
+                            "labels": [{"name": "False Aralia", "catno": "none"}],
+                            "tracklist": [{"position": "A1", "title": "Untitled",
+                                           "duration": "", "type_": "track"}]})
+        client = MagicMock()
+        assert CatnoMatcher().find_release(rel, client) == (None, 0.0)
+        client.search_releases.assert_not_called()

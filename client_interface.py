@@ -502,7 +502,14 @@ class DiscogsRelease:
         return self.compileListData("labels", ["name"])
 
     def getCatno(self) -> str:
-        return self.compileListData("labels", ["catno"])
+        """Catalogue number(s), " / "-joined; "" when there is none.
+
+        Discogs writes the literal "none" for a release without one
+        (r38114823).  Read verbatim it printed "[none]" on labels and sent
+        CatnoMatcher searching Beatport for "none".
+        """
+        values = (_text(label.get("catno")) for label in self.data.get("labels") or [])
+        return " / ".join(v for v in values if v and v.lower() != "none")
 
     def getCountry(self) -> str:
         return _text(self.data.get("country"))
