@@ -30,11 +30,13 @@ and show the same test passing. Prefer real cached data (`tests/conftest.py`
   `TestGetLabelYear.test_repress_shows_pressing_then_original`, so only the
   docstring changed.
 
-- [ ] **Multi-artist names ignore Discogs' `join` field.**
-  - *Evidence:* r14739648 has artists joined "Lucy **&** Klock", but the label
-    prints "Lucy / Klock".
-  - *Cause:* `compileListData()` always joins with " / ".
-  - *Test first:* `getArtist()` on that data uses the release's own joins.
+- [x] **Multi-artist names ignored Discogs' `join` field.** Labels now use
+  `getArtistCredit()`: joins honoured, ANVs used, disambiguation removed per
+  name. 99 headers and 152 compilation rows change, e.g. "DeepChord Presents
+  Echospace". `getArtist()` keeps its " / " form on purpose: audio tags,
+  filenames and Beatport searches use it, and changing it would make
+  `dt_collection` flag every multi-artist file as stale. Tests were red first
+  (`TestArtistCredit`, `TestArtistCreditOnLabel`).
 
 - [ ] **Non-split previews open the continuation before the first label.**
   - *Evidence:* `dt_server` lists preview PNGs sorted by filename, and

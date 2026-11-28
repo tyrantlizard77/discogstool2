@@ -866,6 +866,53 @@ class TestCatnoPlaceholder:
         assert rel.getCatno() == "NONE001"
 
 
+def _artists(*pairs):
+    """("name", "join") pairs → Discogs artist entries (anv blank)."""
+    return [{"name": n, "anv": "", "join": j, "id": i + 1} for i, (n, j) in enumerate(pairs)]
+
+
+class TestArtistCredit:
+    """The artist line as credited on the record, Discogs' joins honoured."""
+
+    def test_r14739648(self):
+        """Discogs: Caterina Barbieri (2) / Donato Dozzy / Lucy (12) & Klock / Xhin
+        ("Klock" is Ben Klock's ANV).  The label printed "LUCY / KLOCK"."""
+        artists = _artists(("Caterina Barbieri (2)", "/"), ("Donato Dozzy", "/"),
+                           ("Lucy (12)", "&"), ("Ben Klock", "/"), ("Xhin", ""))
+        artists[3]["anv"] = "Klock"
+        rel = make_release(_make_release_data(artists=artists))
+        assert rel.getArtistCredit() == "Caterina Barbieri / Donato Dozzy / Lucy & Klock / Xhin"
+
+    @pytest.mark.parametrize("pairs,expected", [
+        ((("A", ","), ("B", "&"), ("C", "")), "A, B & C"),            # comma hugs the name
+        ((("DJ X", "Presents"), ("Project", "")), "DJ X Presents Project"),
+        ((("A", "Feat."), ("B", "")), "A Feat. B"),
+        ((("A", "vs."), ("B", "")), "A vs. B"),
+        ((("A", ""), ("B", "")), "A / B"),                             # no join recorded
+        ((("Solo", ""),), "Solo"),
+    ])
+    def test_joins(self, pairs, expected):
+        assert make_release(_make_release_data(artists=_artists(*pairs))).getArtistCredit() == expected
+
+    def test_disambiguation_removed_per_name_but_not_inside_one(self):
+        rel = make_release(_make_release_data(
+            artists=_artists(("Lucy (12)", "&"), ("The (2) Sisters", ""))))
+        assert rel.getArtistCredit() == "Lucy & The (2) Sisters"
+
+    def test_getArtist_is_unchanged(self):
+        """Tags, filenames and Beatport searches keep the " / " form: changing
+        it would make dt_collection flag every multi-artist file as stale."""
+        rel = make_release(_make_release_data(artists=_artists(("Lucy (12)", "&"), ("Klock", ""))))
+        assert rel.getArtist() == "Lucy (12) / Klock"
+
+    def test_track_credit_uses_track_artists_and_joins(self):
+        data = _make_release_data()
+        data["tracklist"][0]["artists"] = _artists(("Lucy (12)", "&"), ("Ben Klock", ""))
+        rel = make_release(data)
+        assert rel.getTrack(0).getArtistCredit() == "Lucy & Ben Klock"
+        assert rel.getTrack(1).getArtistCredit() == rel.getArtistCredit()   # falls back
+
+
 class TestArtistIds:
     def test_release_artist_ids(self, cheap_and_deep):
         assert cheap_and_deep.getArtistIds() == {1563065}

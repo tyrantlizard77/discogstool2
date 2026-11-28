@@ -37,6 +37,7 @@ class DiscogsArtistRef(TypedDict, total=False):
     name: str
     anv: str
     id: int
+    join: str     # how this artist joins the next: "&", ",", "Presents", …
 
 
 class DiscogsExtraArtistRef(TypedDict, total=False):
@@ -205,6 +206,31 @@ def _text(value: object) -> str:
     so the old accessors handed None to f-strings and labels read "None".
     """
     return "" if value is None else str(value).strip()
+
+
+_DISAMBIG_NAME_RE = re.compile(r"\s*\(\d+\)$")
+
+
+def _artist_credit(artists: list[DiscogsArtistRef]) -> str:
+    """An artists list as credited on the record.
+
+    Each name is its ANV if set, minus Discogs' " (2)"-style disambiguation
+    suffix (a database artefact, never part of the credit).  Names are joined
+    the way Discogs records them, each artist's `join` linking it to the next:
+    "A, B & C", "DJ X Presents Project", "A vs. B".  A missing join falls back
+    to " / ", the form getArtist() always uses.
+    """
+    credit = ""
+    join = ""
+    for artist in artists:
+        name = _DISAMBIG_NAME_RE.sub("", _text(artist.get("anv")) or _text(artist.get("name")))
+        if not name:
+            continue
+        if credit:
+            credit += ", " if join == "," else f" {join} " if join else " / "
+        credit += name
+        join = _text(artist.get("join"))
+    return credit
 
 
 def split_roles(role: str) -> list[str]:
@@ -421,6 +447,13 @@ class DiscogsRelease:
 
     def getArtist(self) -> str:
         return self.compileListData("artists", ["anv", "name"])
+
+    def getArtistCredit(self) -> str:
+        """The artist line as credited: Discogs' joins honoured, ANVs used,
+        disambiguation removed ("Lucy & Klock", where getArtist() gives
+        "Lucy (12) / Klock").  For display; getArtist() keeps the " / " form
+        that audio tags, filenames and Beatport searches already rely on."""
+        return _artist_credit(self.data.get("artists") or [])
 
     def getArtistIds(self) -> set[int]:
         """Discogs ids of the release's main artists (unlinked ones omitted)."""
@@ -667,6 +700,14 @@ class DiscogsTrack:
 
     def getPosition(self) -> str:
         return _text(self.tdata.get("position"))
+
+    def getArtistCredit(self) -> str:
+        """This track's artist line as credited; the release's if the track
+        has no artists of its own (see DiscogsRelease.getArtistCredit)."""
+        artists = self.tdata.get("artists")
+        if not artists:
+            return self.release.getArtistCredit()
+        return _artist_credit(artists)
 
     def getArtistIds(self) -> set[int]:
         """Discogs ids of this track's performing artists.

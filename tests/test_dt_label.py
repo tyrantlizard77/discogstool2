@@ -134,6 +134,7 @@ def _fake_release(positions):
         t = MagicMock()
         t.__getitem__ = lambda self, k, _p=pos: {"position": _p}[k]
         t.getArtist.return_value = "Artist"
+        t.getArtistCredit.return_value = "Artist"
         tracks.append(t)
 
     release = MagicMock()
@@ -349,6 +350,7 @@ def _make_tracks_with_sides(sides_and_counts, title="Track Title"):
             t.__getitem__ = MagicMock(
                 side_effect=lambda k, _p=f"{side}{n+1}": _p if k == "position" else "")
             t.getArtist.return_value = "Artist"
+            t.getArtistCredit.return_value = "Artist"
             t.getTitle.return_value = title
             t.getDuration.return_value = None
             result.append((side, idx, t))
@@ -358,7 +360,7 @@ def _make_tracks_with_sides(sides_and_counts, title="Track Title"):
 
 def _height_release(title="Release Title"):
     r = MagicMock()
-    for name, val in [("getId", 1), ("getTitle", title), ("getArtist", "Artist"),
+    for name, val in [("getId", 1), ("getTitle", title), ("getArtist", "Artist"), ("getArtistCredit", "Artist"),
                       ("getLabel", "Label"), ("getCatno", "CAT1"), ("getYear", "2020"),
                       ("getLabelYear", "2020"), ("getFormat", '12"'),
                       ("getCountry", "UK"), ("getGenre", "Electronic"),
@@ -528,6 +530,7 @@ def _fake_render_track(position: str = "A1") -> MagicMock:
     # track["position"] is accessed via dict-style __getitem__
     t.__getitem__ = MagicMock(side_effect=lambda k: position if k == "position" else "")
     t.getArtist.return_value = "Track Artist"
+    t.getArtistCredit.return_value = "Track Artist"
     t.getTitle.return_value = "Track Title"
     t.getDuration.return_value = "3:45"
     return t
@@ -550,6 +553,7 @@ def _fake_render_release() -> MagicMock:
     """Build a minimal release mock suitable for render_label()."""
     r = MagicMock()
     r.getArtist.return_value  = "Test Artist"
+    r.getArtistCredit.return_value = "Test Artist"
     r.getTitle.return_value   = "Test Album"
     r.getLabel.return_value   = "Test Label"
     r.getCatno.return_value   = "TL001"
@@ -628,6 +632,7 @@ class TestRenderLabel:
         t = MagicMock()
         t.__getitem__ = MagicMock(side_effect=lambda k: "A1" if k == "position" else "")
         t.getArtist.return_value = "Artist"
+        t.getArtistCredit.return_value = "Artist"
         t.getTitle.return_value = "A" * 120   # absurdly long title
         t.getDuration.return_value = ""
         tracks = [("A", 0, t)]
@@ -657,6 +662,7 @@ def _fake_long_track(position: str, title: str, artist: str = "Artist",
     t = MagicMock()
     t.__getitem__ = MagicMock(side_effect=lambda k: position if k == "position" else "")
     t.getArtist.return_value = artist
+    t.getArtistCredit.return_value = artist
     t.getTitle.return_value = title
     t.getDuration.return_value = duration
     return t
@@ -1000,6 +1006,7 @@ def _qr_track(pos, title, artist="Artist", duration=None):
     t = MagicMock()
     t.__getitem__ = MagicMock(side_effect=lambda k, _p=pos: _p if k == "position" else "")
     t.getArtist.return_value = artist
+    t.getArtistCredit.return_value = artist
     t.getTitle.return_value = title
     t.getDuration.return_value = duration
     return t
@@ -1007,7 +1014,7 @@ def _qr_track(pos, title, artist="Artist", duration=None):
 
 def _qr_release(rid=4884361, title="Reconstructed", artist="Steve O'Sullivan"):
     r = MagicMock()
-    for name, val in [("getId", rid), ("getTitle", title), ("getArtist", artist),
+    for name, val in [("getId", rid), ("getTitle", title), ("getArtist", artist), ("getArtistCredit", artist),
                       ("getLabel", "Sushitech Records"), ("getCatno", "SUSH28"),
                       ("getYear", "2013"), ("getLabelYear", "2013"),
                       ("getFormat", '2 x 12"'), ("getCountry", "Germany"),
@@ -1088,9 +1095,13 @@ class TestQRPlacementProperties:
             tr2, 0, False, {0: {"duration_ms": 463000}}) == "Title (3:00)"
 
     def test_compilation_prefixes_artist(self):
+        """Rows show the track's credit line.  Removing "(2)" is now
+        getArtistCredit()'s job (TestArtistCredit, on real data), so the mock
+        returns what the real accessor would for "Someone (2)"."""
         tr = _qr_track("A1", "Title", artist="Someone (2)")
+        tr.getArtistCredit.return_value = "Someone"
         out = dt_label._resolve_track_text(tr, 0, True, None)
-        assert out.startswith("Someone – ")   # disambiguation stripped
+        assert out.startswith("Someone – ")
 
     @pytest.mark.parametrize("n", [1, 3, 5, 8, 12])
     def test_qr_never_overlaps_for_varied_lengths(self, n):
@@ -1671,6 +1682,7 @@ class TestHeaderWrap:
     def _probe_header(self, artist="Artist", title="Title"):
         r = _fake_render_release()
         r.getArtist.return_value = artist
+        r.getArtistCredit.return_value = artist
         r.getTitle.return_value = title
         return render_label(r, [], self.PROFILE, False, probe=True)
 
@@ -1698,6 +1710,7 @@ class TestHeaderWrap:
         def artist_band_ink(artist):
             r = _fake_render_release()
             r.getArtist.return_value = artist
+            r.getArtistCredit.return_value = artist
             img = render_label(r, [], LABEL_PROFILES["dk1247"], False)
             M = self.PROFILE["margin_px"]
             # Second artist line; with a short artist this is the gap above
@@ -2031,3 +2044,28 @@ class TestCdTracksLeftOff:
         with patch.object(dt_label.client_interface, "DiscogsRelease", return_value=rel):
             dt_label.process_release(rel.rid, args, LABEL_PROFILES["dk22243"], None, None)
         assert "CD track" not in capsys.readouterr().out
+
+
+
+class TestArtistCreditOnLabel:
+    """r14739648: the header printed "LUCY / KLOCK" for Discogs' "Lucy & Klock"."""
+
+    PROFILE = LABEL_PROFILES["dk22243"]
+
+    def _header(self, artists):
+        rel = make_release(_plain_release(2, artists=artists))
+        return render_label(rel, [], self.PROFILE, False,
+                            height_px=600, notes_lines=0).crop((0, 0, self.PROFILE["width_px"], 120))
+
+    def test_header_uses_the_credit_line(self):
+        joined = [{"name": "Lucy (12)", "join": "&", "id": 1}, {"name": "Klock", "join": "", "id": 2}]
+        literal = [{"name": "Lucy & Klock", "join": "", "id": 3}]
+        assert self._header(joined).tobytes() == self._header(literal).tobytes()
+
+    def test_compilation_row_uses_the_track_credit(self):
+        data = _plain_release(2)
+        data["tracklist"][0]["artists"] = [{"name": "Lucy (12)", "join": "&", "id": 1},
+                                           {"name": "Ben Klock", "join": "", "id": 2}]
+        rel = make_release(data)
+        assert dt_label._resolve_track_text(rel.getTrack(0), 0, True) == \
+            "Lucy & Ben Klock – Track 1"

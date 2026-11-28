@@ -671,7 +671,8 @@ def _resolve_track_text(track, track_idx, is_compilation, bpms=None):
         title = track.getTitle(synthesise=False)
         if not isinstance(title, str):
             return None
-        text = f"{_strip_disambig(track.getArtist())} – {title}"
+        # The credit line ("Lucy & Ben Klock"), not getArtist()'s " / " form.
+        text = f"{track.getArtistCredit()} – {title}"
     else:
         text = track.getTitle(synthesise=False)
         if not isinstance(text, str):
@@ -824,7 +825,7 @@ def render_label(release, tracks_with_sides, profile,
 
     if continuation:
         # Minimal header: artist — title  (continued)
-        hdr = f"{_strip_disambig(release.getArtist()).upper()} \u2014 {release.getTitle()}  (continued)"
+        hdr = f"{release.getArtistCredit().upper()} \u2014 {release.getTitle()}  (continued)"
         f_hdr = _font_for("regular", 32, hdr)
         draw.text((M, y), truncate_text(draw, hdr, f_hdr, CW), font=f_hdr, fill="black")
         y += 46
@@ -832,8 +833,9 @@ def render_label(release, tracks_with_sides, profile,
         # Artist (large bold caps) and release title both wrap rather than
         # truncate.  The font is chosen from the whole string *before*
         # wrapping, so the line breaks are measured in the face that is drawn.
-        # Discogs "(N)" disambiguation suffixes are stripped from the artist.
-        for text, style in ((_strip_disambig(release.getArtist()).upper(), "bold"),
+        # The artist is the credit line (getArtistCredit): Discogs' joins
+        # ("Lucy & Klock"), ANVs, and no "(N)" disambiguation suffixes.
+        for text, style in ((release.getArtistCredit().upper(), "bold"),
                             (release.getTitle(), "regular")):
             f_hdr = _font_for(style, 54, text)
             lines = wrap_text(draw, text, f_hdr, CW, max_lines=_HEADER_MAX_LINES)
@@ -1467,7 +1469,7 @@ def process_release(rid, args, profile, printer_url, model):
         print(f"  Leaving off {len(cd_tracks)} CD track(s); labels show the vinyl only")
     try:
         emit("lookup", "done",
-             title=f"{release.getArtist()} \u2013 {release.getTitle()}")
+             title=f"{release.getArtistCredit()} \u2013 {release.getTitle()}")
     except Exception:
         emit("lookup", "done")
 
