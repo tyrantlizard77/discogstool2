@@ -30,11 +30,11 @@ and show the same test passing. Prefer real cached data (`tests/conftest.py`
   - *Cause:* only "original mix" and a bare "original" are stripped; "version" is left.
   - *Test first:* r1500177 B1 matches Beatport "Violencia".
 
-- [ ] **`getLabelYear()` contradicts its own docstring.**
-  - *Evidence:* the docstring promises `"2004 (2025)"` (original, then the
-    repress year), but the code returns `f"{pressing_year} ({master_year})"`,
-    which is `"2025 (2004)"`.
-  - **Decide first which is intended**, then write the test for it.
+- [x] **`getLabelYear()` contradicted its own docstring.** The docstring promised
+  `"2004 (2025)"` (original first); the code returns `"2025 (2004)"` (pressing
+  first). Decided 2026-11-28: **the code is right.** It was already pinned by
+  `TestGetLabelYear.test_repress_shows_pressing_then_original`, so only the
+  docstring changed.
 
 - [ ] **Multi-artist names ignore Discogs' `join` field.**
   - *Evidence:* r14739648 has artists joined "Lucy **&** Klock", but the label

@@ -384,10 +384,13 @@ class DiscogsRelease:
     def getLabelYear(self) -> str:
         """Return the year string formatted for sleeve labels.
 
-        Shows the original release year from the master, with the pressing
-        year appended in parentheses when this is a later repress:
+        Shows the year of this pressing, with the original release year from
+        the master appended in parentheses when this is a later repress:
           - First pressing (or no master data): "2004"
-          - Repress: "2004 (2025)"
+          - Repress: "2025 (2004)"  — pressing, then original
+          - No pressing year, master known: "2004"
+
+        Pinned by TestGetLabelYear.test_repress_shows_pressing_then_original.
         """
         pressing_year = self.data.get("year") or 0
         master_year = self.getMasterYear()
