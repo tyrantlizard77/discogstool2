@@ -13,13 +13,11 @@ and show the same test passing. Prefer real cached data (`tests/conftest.py`
   in test_client_interface and test_beatport,
   `test_catno_placeholder_none_is_not_printed`).
 
-- [ ] **The "feat." stripper in `_normalize_title` deletes the mix name.**
-  - *Evidence:* r2595137. All four Beatport versions, e.g. "Most Of This Moment
-    feat. Holly Backler (Isolée Dub Mix)", normalise to "most of this moment".
-    Duration currently rescues this release; titles alone can't.
-  - *Cause:* `\bfeat\.?\s+\S+.*$` runs to the end of the string, through "(… Mix)".
-  - *Test first:* `_normalize_title("X feat. Y (Dub Mix)")` keeps "dub mix", and
-    r2595137 matches by title alone with durations removed.
+- [x] **The "feat." stripper in `_normalize_title` deleted the mix name.**
+  It now stops at a bracket. Tests were red first
+  (`TestFeatStripperKeepsMixName`: r2595137 now matches by title alone).
+  Across the collection, 6 releases gained correct matches (e.g. *State Of
+  Mind*'s LA-4A and Noncompliant remixes), and no existing mapping changed.
 
 - [ ] **"(Original Version)" isn't treated like "(Original Mix)".**
   - *Evidence:* r1500177 B1 "Violencia (Original Version)" normalises to

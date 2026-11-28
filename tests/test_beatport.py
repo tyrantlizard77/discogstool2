@@ -1713,3 +1713,23 @@ class TestCatnoPlaceholder:
         client = MagicMock()
         assert CatnoMatcher().find_release(rel, client) == (None, 0.0)
         client.search_releases.assert_not_called()
+
+
+class TestFeatStripperKeepsMixName:
+    """The trailing-feat. regex ran to the end of the title, deleting the mix:
+    every version of r2595137 normalised to just "most of this moment"."""
+
+    def test_mix_after_feat_survives(self):
+        assert _normalize_title("Most Of This Moment feat. Holly Backler (Isolée Dub Mix)") == \
+            "most of this moment isolee dub mix"
+
+    def test_trailing_feat_is_still_stripped(self):
+        assert _normalize_title("Track feat. Some Singer") == "track"
+        assert _normalize_title("Track (feat. Some Singer)") == "track"
+
+    def test_versions_match_by_title_alone(self):
+        """r2595137 with every duration removed: only the titles can decide."""
+        fx = dict(MOST_OF_THIS_MOMENT,
+                  discogs=[(p, t, "") for p, t, _d in MOST_OF_THIS_MOMENT["discogs"]],
+                  beatport=[(n, mix, bpm, None, tid) for n, mix, bpm, _l, tid in MOST_OF_THIS_MOMENT["beatport"]])
+        assert _mapping(fx) == {"A": 0, "B": 3}

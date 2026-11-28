@@ -247,7 +247,10 @@ def _normalize_title(title: str) -> str:
     title = title.lower()
     # Remove feat./ft. credits in parens or after dash
     title = re.sub(r"\(feat\.?.*?\)", "", title, flags=re.I)
-    title = re.sub(r"\bfeat\.?\s+\S+.*$", "", title, flags=re.I)
+    # …but only up to a bracket: "X feat. Y (Dub Mix)" must keep "(Dub Mix)".
+    # Running to the end of the title made every version of r2595137
+    # normalise to the same "most of this moment".
+    title = re.sub(r"\bfeat\.?\s+[^()\[\]]*", "", title, flags=re.I)
     # Remove "Original Mix" / "Original" at end or in parens
     title = re.sub(r"\(?original mix\)?", "", title, flags=re.I)
     title = re.sub(r"\boriginal\b", "", title, flags=re.I)
