@@ -78,7 +78,7 @@ Because printing is async, errors no longer ride back on the `/print` response �
 
 Stages, in display order: `lookup`, `samples`, `bpm`, `render`, `print`. Event states are `start`, `progress` (with `done`/`total`), `done`, `skip`, and `error`. `dt_label.STAGES` and `dt_server.STAGES` must stay in sync.
 
-The `samples` and `bpm` stages come from a callback threaded through `BeatportMatcher.find_bpms(progress=…)` into `_verify_bpms`, which counts only tracks that actually need work — a fully cached release reports nothing and skips the (slow) essentia import entirely.
+The `samples` and `bpm` stages come from a callback threaded through `BeatportMatcher.find_bpms(progress=…)` into `_verify_bpms`, which counts only tracks that actually need work — a fully cached release reports nothing and skips the (slow) essentia import entirely, unless it has stored blanks TempoCNN hasn't seen yet.
 
 ### Printing
 
@@ -134,15 +134,29 @@ Catno normalisation strips: Unicode combining marks, zero-width spaces (Cf categ
 
 `_normalize_title` also maps Roman numerals `i`–`xii` to digits on both sides ("Part III" against "Part 3": 0.71 → 1.00). Track mapping is recomputed on every run; only the release match is cached.
 
-**BPM decision**: After track matching, `_verify_bpms()` downloads each matched track's Beatport preview MP3 (`sample_url`) and runs Essentia's `RhythmExtractor2013(method='multifeature')` locally. `_choose_bpm(detected, confidence, declared)` is the one place the printed BPM is decided, and returns it with a human-readable reason. `_verify_bpms` and `dt_bpm`'s report both use it, so they can't disagree.
+**BPM decision**: After track matching, `_verify_bpms()` downloads each matched track's Beatport preview MP3 (`sample_url`) and runs Essentia's `RhythmExtractor2013(method='multifeature')` locally. `_choose_bpm(detected, confidence, declared, cnn_bpm, cnn_confidence)` is the one place the printed BPM is decided, and returns it with a human-readable reason. The per-track download → analyse → decide → store sequence is `_analyze_track()`, which both `_verify_bpms` and `dt_bpm`'s report call, so they can't disagree.
 
 1. **A confident Essentia detection wins** (in range 40–250 and confidence ≥ `BPM_VERIFY_MIN_CONFIDENCE` = 2.5; `_accept_detected_bpm` is this gate alone). Beatport is not consulted, even when Essentia's figure is a multiple of it. These have proved accurate in practice.
 2. **Otherwise Beatport's declared BPM is used, but only if Essentia agrees with it**: the same tempo, or one of the metrical errors beat trackers make (½, 2×, ⅔, 3⁄2; `BPM_AGREE_RATIOS`, within 3%). Two independent sources agreeing is the evidence. Beatport alone is never trusted, because commit `3f6eca2` (May 2026) dropped it for being wrong too often.
-3. **Otherwise no BPM.** A blank write zone beats a wrong number.
+3. **Otherwise TempoCNN, if it is confident.** TempoCNN (`deepsquare-k16`, via `essentia-tensorflow`) runs **only when steps 1–2 leave a blank**, so it never changes a BPM they would print. Its confidence is the fraction of its local (~12 s) estimates within 4% of its global one; ≥ `TEMPOCNN_MIN_CONFIDENCE` = 0.84, in range 40–250, prints.
+4. **Otherwise no BPM.** A blank write zone beats a wrong number.
 
 Why step 2 exists: Essentia is poor at breakbeats. On r38807421 (drum & bass, Beatport ~160) it heard 80 or 106.6 at low confidence, and 11 of 12 tracks printed nothing. Lowering the threshold instead would have printed mostly wrong numbers: the only two detections near 160 had the *lowest* confidence. Across the cache, step 2 fills 574 of 803 blanks. It also helps techno, where about a third of tracks were blank.
 
+Why step 3 exists: Essentia leaves many tracks blank that it nearly gets right. On a seeded sample of 30 house/techno releases (2026-12-07), TempoCNN filled 25 of 57 blanks. Of those, librosa, Essentia's unconfident reading or Beatport agreed at the same tempo on 24, and two of them agreed on 18. The one probable miss was at exactly 0.84 (*You've Never Been to Konotop*: 120, where Essentia and librosa both heard ~162). On ambient/IDM releases it is weaker: half its fills there had only Essentia's low-confidence reading behind them. Beatport was no help as a referee: on these tracks it was often far off (83 for a 133).
+
+**The TempoCNN model** (5 MB) is not in git. `_ensure_tempocnn_model()` downloads it on first use from essentia.upf.edu into `~/.discogstool/models/`, checking it against the pinned `TEMPOCNN_MODEL_SHA256` after download and on every load. If anything fails (offline, checksum mismatch, plain `essentia` without TensorFlow), `_load_tempocnn` logs once and step 3 is skipped, so the label prints exactly what it did before TempoCNN. `_Analyzers` loads essentia and the model lazily, at most once per run: a fully cached release never imports essentia, and a release Essentia decides alone never loads the model.
+
+**TensorFlow noise.** `TF_CPP_MIN_LOG_LEVEL` is set before essentia is imported, but it can't silence absl/MLIR notices printed before TensorFlow's logger is initialised. `_native_stderr_to_log()` redirects fd 2 into the debug log around TempoCNN, because dt_server merges dt_label's stderr into job error messages. It catches all but one asynchronous `MLIR V1 optimization pass is not enabled` line per process. Separately, a TempoCNN built before any other Essentia algorithm has *run* logs ~1,300 copies of `No network created…` per call. The results are identical either way, so `_essentia_warnings_off()` mutes Essentia's own warnings for the call.
+
 Results are cached permanently in `bpm_verified`, keyed by Beatport track ID. On a cache hit, `_cached_bpm()` **keeps a stored BPM** and re-decides only stored blanks from the cached measurement. That is how step 2 reaches tracks analysed before it existed, without re-downloading. Re-deciding everything would also rewrite the 152 rows analysed before the May change, whose stored BPM is Beatport's figure (34 would go blank, 19 shift by ~1 BPM), so that only happens on request with `--reverify`. CLI flags: `--no-verify` skips verification, `--reverify` ignores cached results and re-analyses.
+
+TempoCNN readings live in the same row (`cnn_bpm`, `cnn_confidence`). NULL means TempoCNN was never consulted; 0.0/0.0 means an attempt that failed. A stored blank whose reading is NULL (`_needs_second_opinion`) is re-downloaded to run **TempoCNN only**, so the cache's existing blanks fill in as their releases are printed. This happens only when the model is available, so previews aren't fetched for nothing. If that download fails, the row is left untouched, so being offline once doesn't cost a track its second opinion for good. Two traps:
+
+- **essentia must be imported before any download.** `_verify_bpms` does this eagerly, so a missing essentia raises `ImportError` (dt_label then prints without BPMs) instead of first fetching every preview.
+- **`_analyze_track` calls `tools.essentia()` outside its `try`.** A failed analysis is cached for good, so swallowing an `ImportError` there would leave those tracks blank even after essentia was installed.
+
+`tests/conftest.py` makes TempoCNN unavailable for every test (`_no_tempocnn_by_default`), because a test ending in a blank would otherwise reach the real loader and download the model. Tests either patch `_load_tempocnn`/`_detect_tempocnn` or are marked `tempocnn_loader`.
 
 ### DiscogsRelease / DiscogsTrack
 
@@ -158,6 +172,7 @@ Results are cached permanently in `bpm_verified`, keyed by Beatport track ID. On
 | `~/.discogstool/beatport_auth.json` | JSON | Beatport + Anthropic credentials |
 | `~/.discogstool/discogs.db` | SQLite | Discogs release cache (7-day TTL, pickled) |
 | `~/.discogstool/beatport.db` | SQLite | Beatport release cache + match/nomatch + bpm_verified |
+| `~/.discogstool/models/deepsquare-k16-3.pb` | TensorFlow graph | TempoCNN model, downloaded on first use, SHA-256 pinned |
 | `~/.discogstool/beatport.log` | Rotating text | Debug log for every Beatport matching decision |
 | `~/.discogstool/label_config` | `key=value` | Printer address, model, default profile |
 | `~/.discogstool/find_config` | `key=value` | dt_find model override (`find_anthropic_model`) |
@@ -183,7 +198,7 @@ Results are cached permanently in `bpm_verified`, keyed by Beatport track ID. On
 - `release_cache` — Beatport release JSON, 90-day TTL, keyed by Beatport release ID
 - `matches` — confirmed Discogs→Beatport ID mappings, permanent
 - `nomatches` — releases with no Beatport match, retried after 30 days
-- `bpm_verified` — Essentia measurements (detected BPM, confidence, Beatport's declared BPM) and the decision taken, keyed by Beatport track ID, permanent (use `--reverify` to re-analyze)
+- `bpm_verified` — Essentia measurements (detected BPM, confidence, Beatport's declared BPM), TempoCNN's reading when consulted (`cnn_bpm`, `cnn_confidence`; added by `_add_tempocnn_columns`), and the decision taken, keyed by Beatport track ID, permanent (use `--reverify` to re-analyze)
 
 ---
 

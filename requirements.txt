@@ -9,4 +9,4 @@ brother-ql-inventree
 flask
 requests
 qrcode
-essentia
+essentia-tensorflow

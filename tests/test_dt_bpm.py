@@ -12,6 +12,7 @@ Covers:
 
 from __future__ import annotations
 
+import contextlib
 import importlib.machinery
 import importlib.util
 import os
@@ -180,6 +181,17 @@ def _entry(
     }
 
 
+@contextlib.contextmanager
+def _analysis(bpm: float, confidence: float):
+    """A preview that downloads, and an Essentia reading of (bpm, confidence).
+
+    Yields the ``_detect_bpm`` mock, so a test can tell whether it ran.
+    """
+    with patch("beatport._download_preview", return_value=b"mp3"), \
+         patch("beatport._detect_bpm", return_value=(bpm, confidence)) as detect:
+        yield detect
+
+
 class TestRunEssentiaForTrack:
     def test_no_sample_url_returns_no_preview(self):
         cache = _make_cache()
@@ -195,7 +207,7 @@ class TestRunEssentiaForTrack:
     def test_no_declared_bpm_still_analyzes(self):
         """bpm=None in the entry does not skip analysis — only missing sample_url/bp_track_id does."""
         cache = _make_cache()
-        with patch("beatport._analyze_preview", return_value=(128.0, 4.5)):
+        with _analysis(128.0, 4.5):
             result = dt_bpm._run_essentia_for_track(0, _entry(bpm=None), cache, False)
         assert result["detected_bpm"] == pytest.approx(128.0)
         assert result["chosen_bpm"] == 128
@@ -213,14 +225,14 @@ class TestRunEssentiaForTrack:
     def test_cache_hit_not_used_when_reverify(self):
         cache = _make_cache()
         cache.put_verified_bpm("bp-track-1", "http://example.com/preview.mp3", 128, 127.5, 4.1, 128)
-        with patch("beatport._analyze_preview", return_value=(130.0, 5.0)) as mock_analyze:
+        with _analysis(130.0, 5.0) as mock_analyze:
             result = dt_bpm._run_essentia_for_track(0, _entry(), cache, reverify=True)
         mock_analyze.assert_called_once()
         assert "(cached)" not in result["decision"]
 
     def test_cache_miss_calls_analyze_and_caches(self):
         cache = _make_cache()
-        with patch("beatport._analyze_preview", return_value=(127.5, 4.1)):
+        with _analysis(127.5, 4.1):
             result = dt_bpm._run_essentia_for_track(0, _entry(), cache, reverify=False)
         assert result["detected_bpm"] == pytest.approx(127.5)
         assert result["confidence"]   == pytest.approx(4.1)
@@ -232,7 +244,7 @@ class TestRunEssentiaForTrack:
     def test_high_confidence_returns_detected_bpm(self):
         """High-confidence detection → chosen_bpm is the rounded detected value."""
         cache = _make_cache()
-        with patch("beatport._analyze_preview", return_value=(145.0, 5.5)):
+        with _analysis(145.0, 5.5):
             result = dt_bpm._run_essentia_for_track(0, _entry(bpm=130), cache, reverify=False)
         assert result["chosen_bpm"] == 145
         assert "accepted" in result["decision"]
@@ -240,7 +252,7 @@ class TestRunEssentiaForTrack:
     def test_low_confidence_returns_none_bpm(self):
         """Low-confidence detection that disagrees with Beatport → no BPM."""
         cache = _make_cache()
-        with patch("beatport._analyze_preview", return_value=(95.0, 1.0)):
+        with _analysis(95.0, 1.0):
             result = dt_bpm._run_essentia_for_track(0, _entry(bpm=128), cache, reverify=False)
         assert result["chosen_bpm"] is None
         assert "rejected" in result["decision"]
@@ -248,7 +260,7 @@ class TestRunEssentiaForTrack:
     def test_low_confidence_agreeing_uses_beatport(self):
         """Unconfident, but half-time of Beatport's 160 → 160, and says why."""
         cache = _make_cache()
-        with patch("beatport._analyze_preview", return_value=(80.2, 1.0)):
+        with _analysis(80.2, 1.0):
             result = dt_bpm._run_essentia_for_track(0, _entry(bpm=160), cache, reverify=False)
         assert result["chosen_bpm"] == 160
         assert "half-time of Beatport's 160" in result["decision"]
@@ -261,6 +273,52 @@ class TestRunEssentiaForTrack:
         result = dt_bpm._run_essentia_for_track(0, e, cache, reverify=False)
         assert result["chosen_bpm"] == 160
         assert result["decision"].endswith("(cached)")
+
+
+class TestTempoCNNInReport:
+    """dt_bpm goes through the same second-opinion path as the label."""
+
+    def test_cached_blank_gets_a_second_opinion(self):
+        cache = _make_cache()
+        e = _entry(bpm=128)
+        cache.put_verified_bpm(e["beatport_track_id"], e["sample_url"], 128, 95.0, 1.2, None)
+        with patch("beatport._load_tempocnn", return_value=object()), \
+             patch("beatport._download_preview", return_value=b"mp3"), \
+             patch("beatport._detect_bpm") as essentia, \
+             patch("beatport._detect_tempocnn", return_value=(124.0, 0.9)):
+            r = dt_bpm._run_essentia_for_track(0, e, cache, reverify=False)
+        essentia.assert_not_called()
+        assert (r["chosen_bpm"], r["cnn_bpm"], r["detected_bpm"]) == (124, 124.0, 95.0)
+        assert "TempoCNN 124" in r["decision"]
+        # ...and the label now sees the same thing.
+        assert cache.get_verified_bpm_detail(e["beatport_track_id"])["chosen_bpm"] == 124
+
+    def test_cached_blank_without_model_is_reported_as_cached(self):
+        cache = _make_cache()
+        e = _entry(bpm=128)
+        cache.put_verified_bpm(e["beatport_track_id"], e["sample_url"], 128, 95.0, 1.2, None)
+        with patch("beatport._download_preview") as download:
+            r = dt_bpm._run_essentia_for_track(0, e, cache, reverify=False)
+        download.assert_not_called()
+        assert r["chosen_bpm"] is None and r["decision"].endswith("(cached)")
+
+    def _printed(self, capsys, **analysis) -> str:
+        base = {"declared_bpm": 128, "detected_bpm": 95.0, "confidence": 1.2,
+                "cnn_bpm": None, "cnn_confidence": None, "chosen_bpm": None,
+                "decision": "x"}
+        dt_bpm._print_track(0, _MockTrack("T"), {"bpm": 128, "duration_ms": 1000},
+                            {**base, **analysis})
+        return capsys.readouterr().out
+
+    def test_reading_is_printed(self, capsys):
+        out = self._printed(capsys, cnn_bpm=124.0, cnn_confidence=0.9, chosen_bpm=124)
+        assert "TempoCNN:   124.00 BPM   agreement 0.90" in out
+
+    def test_failed_reading_is_printed(self, capsys):
+        assert "TempoCNN:  failed" in self._printed(capsys, cnn_bpm=0.0, cnn_confidence=0.0)
+
+    def test_no_line_when_not_consulted(self, capsys):
+        assert "TempoCNN" not in self._printed(capsys)
 
 
 # ─── main() ───────────────────────────────────────────────────────────────────
@@ -366,7 +424,7 @@ class TestMain:
             patch("dt_bpm.bp.get_client", return_value=MagicMock()),
             patch("dt_bpm.bp._fetch_full_release", return_value={"tracks": bp_tracks}),
             patch("dt_bpm.bp._match_tracks", return_value=raw_track_data),
-            patch("beatport._analyze_preview", return_value=(127.5, 4.1)),
+            _analysis(127.5, 4.1),
         ):
             mock_matcher_cls.return_value.find_bpms.return_value = {}
             with patch("sys.argv", ["dt_bpm", "99999"]):
@@ -382,7 +440,7 @@ class TestMain:
         assert "Beatport matches: 2" in captured.out
 
     def test_reverify_flag_passed_through(self, capsys):
-        """--reverify should cause _analyze_preview to be called even with a cached entry."""
+        """--reverify should cause Essentia to run even with a cached entry."""
         mock_release = _MockRelease([_MockTrack("Track One", "A1")])
         cache = _make_cache()
         cache.put_match("99999", "bp-release-1", 0.91, "CatnoMatcher")
@@ -406,7 +464,7 @@ class TestMain:
             patch("dt_bpm.bp.get_client", return_value=MagicMock()),
             patch("dt_bpm.bp._fetch_full_release", return_value={"tracks": bp_tracks}),
             patch("dt_bpm.bp._match_tracks", return_value=raw_track_data),
-            patch("beatport._analyze_preview", return_value=(128.0, 4.5)) as mock_analyze,
+            _analysis(128.0, 4.5) as mock_analyze,
         ):
             mock_matcher_cls.return_value.find_bpms.return_value = {}
             with patch("sys.argv", ["dt_bpm", "99999", "--reverify"]):

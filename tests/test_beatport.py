@@ -1465,6 +1465,411 @@ class TestVerifyBpmsAgreement:
         assert result[0]["bpm"] == 128
 
 
+# ─── TempoCNN: a second opinion on blanks only ────────────────────────────────
+
+import hashlib as _hashlib  # noqa: E402
+import os as _os  # noqa: E402
+import sqlite3 as _sqlite3  # noqa: E402
+
+from beatport import (  # noqa: E402
+    TEMPOCNN_MIN_CONFIDENCE, _tempocnn_confidence, _needs_second_opinion,
+)
+
+_FAKE_CNN = object()   # stands in for Essentia's TempoCNN predictor
+
+
+class TestChooseBpmTempoCNN:
+    """Step 3 of _choose_bpm, which only speaks when steps 1–2 leave a blank."""
+
+    def test_confident_reading_fills_a_blank(self):
+        bpm, why = _choose_bpm(95.0, 1.2, 128, 124.0, 1.0)
+        assert bpm == 124
+        assert "TempoCNN 124" in why and "→ 124" in why
+
+    def test_rounds(self):
+        assert _choose_bpm(95.0, 1.2, None, 123.6, 0.9)[0] == 124
+
+    def test_threshold_is_inclusive(self):
+        assert _choose_bpm(95.0, 1.2, None, 124.0, TEMPOCNN_MIN_CONFIDENCE)[0] == 124
+        bpm, why = _choose_bpm(95.0, 1.2, None, 124.0, TEMPOCNN_MIN_CONFIDENCE - 0.01)
+        assert bpm is None and "rejected" in why
+
+    @pytest.mark.parametrize("cnn_bpm", [30.0, 260.0])
+    def test_out_of_range_reading_is_rejected(self, cnn_bpm):
+        bpm, why = _choose_bpm(95.0, 1.2, None, cnn_bpm, 1.0)
+        assert bpm is None and "out of range" in why
+
+    def test_confident_essentia_wins(self):
+        """TempoCNN never changes a BPM step 1 would print."""
+        assert _choose_bpm(130.0, 4.0, None, 90.0, 1.0)[0] == 130
+
+    def test_beatport_agreement_wins(self):
+        """...nor one step 2 would print."""
+        assert _choose_bpm(80.2, 1.77, 160, 120.0, 1.0)[0] == 160
+
+    def test_not_consulted_is_the_old_decision(self):
+        assert _choose_bpm(95.0, 1.2, 128, None, None) == _choose_bpm(95.0, 1.2, 128)
+        assert _choose_bpm(95.0, 1.2, 128)[1] == "confidence 1.20 < 2.5 → rejected"
+
+    def test_failed_reading_is_the_old_decision(self):
+        assert _choose_bpm(95.0, 1.2, 128, 0.0, 0.0) == _choose_bpm(95.0, 1.2, 128)
+
+    def test_fills_when_essentia_failed(self):
+        """Independent detectors: Essentia failing doesn't silence TempoCNN."""
+        assert _choose_bpm(0.0, 0.0, None, 124.0, 1.0)[0] == 124
+        assert _choose_bpm(0.0, 0.0, None) == (None, "analysis failed → no BPM")
+
+
+class TestTempoCNNConfidence:
+    def test_all_local_estimates_agree(self):
+        assert _tempocnn_confidence(124.0, [124.0] * 19) == 1.0
+
+    def test_fraction_within_tolerance(self):
+        assert _tempocnn_confidence(124.0, [124.0, 124.0, 62.0, 186.0]) == 0.5
+
+    def test_tolerance_boundary(self):
+        assert _tempocnn_confidence(100.0, [103.9]) == 1.0
+        assert _tempocnn_confidence(100.0, [104.1]) == 0.0
+
+    def test_no_local_estimates(self):
+        assert _tempocnn_confidence(124.0, []) == 0.0
+
+
+def _with_tempocnn(reading=None, error=None):
+    """Patch in a working TempoCNN that returns ``reading`` (bpm, confidence)."""
+    detect = MagicMock(return_value=reading, side_effect=error)
+    return (patch("beatport._load_tempocnn", return_value=_FAKE_CNN),
+            patch("beatport._detect_tempocnn", detect), detect)
+
+
+class TestVerifyBpmsTempoCNN:
+    """End to end through _verify_bpms with a fake TempoCNN predictor."""
+
+    def _cache(self) -> BeatportCache:
+        return BeatportCache(":memory:")
+
+    def _run(self, cache, declared=128, essentia=(95.0, 1.2), reading=None,
+             error=None, download_error=None, force=False):
+        load, detect_patch, detect = _with_tempocnn(reading, error)
+        get = MagicMock(return_value=MagicMock(status_code=200, content=b"mp3"),
+                        side_effect=download_error)
+        with load as loader, detect_patch, patch("beatport.requests.get", get), \
+                patch.dict("sys.modules", _mock_essentia(*essentia)) as _mods:
+            es_mock = _mods["essentia.standard"]
+            result = _verify_bpms(_make_track_data(declared_bpm=declared), cache, force=force)
+        return result[0]["bpm"], detect, get, loader, es_mock
+
+    def test_fresh_blank_filled_and_stored(self):
+        cache = self._cache()
+        bpm, detect, *_ = self._run(cache, reading=(124.0, 0.95))
+        assert bpm == 124
+        detect.assert_called_once()
+        d = cache.get_verified_bpm_detail("99001")
+        assert (d["chosen_bpm"], d["cnn_bpm"], d["cnn_confidence"]) == (124, 124.0, 0.95)
+        assert (d["detected_bpm"], d["confidence"]) == (95.0, 1.2)
+
+    def test_fresh_unconfident_stays_blank_but_is_recorded(self):
+        cache = self._cache()
+        bpm, *_ = self._run(cache, reading=(124.0, 0.5))
+        assert bpm is None
+        d = cache.get_verified_bpm_detail("99001")
+        assert (d["chosen_bpm"], d["cnn_bpm"], d["cnn_confidence"]) == (None, 124.0, 0.5)
+
+    def test_confident_essentia_never_runs_or_loads_tempocnn(self):
+        cache = self._cache()
+        bpm, detect, _get, loader, _es = self._run(cache, essentia=(130.0, 4.0), reading=(90.0, 1.0))
+        assert bpm == 130
+        detect.assert_not_called()
+        loader.assert_not_called()   # the model isn't even fetched
+        assert cache.get_verified_bpm_detail("99001")["cnn_bpm"] is None
+
+    def test_beatport_agreement_never_runs_tempocnn(self):
+        cache = self._cache()
+        bpm, detect, *_ = self._run(cache, declared=160, essentia=(80.2, 1.77), reading=(120.0, 1.0))
+        assert bpm == 160
+        detect.assert_not_called()
+
+    def test_cached_blank_runs_tempocnn_only(self):
+        """The cache's existing blanks fill in as their releases print:
+        the preview is fetched again, Essentia is not re-run."""
+        cache = self._cache()
+        cache.put_verified_bpm("99001", "https://x/test.mp3", 128, 95.0, 1.2, None)
+        bpm, detect, get, _loader, es_mock = self._run(cache, essentia=(0.0, 0.0), reading=(124.0, 0.9))
+        assert bpm == 124
+        get.assert_called_once()
+        detect.assert_called_once()
+        es_mock.RhythmExtractor2013.assert_not_called()
+        d = cache.get_verified_bpm_detail("99001")
+        assert (d["detected_bpm"], d["confidence"], d["chosen_bpm"], d["cnn_bpm"]) == (95.0, 1.2, 124, 124.0)
+
+    def test_cached_blank_already_consulted_is_not_refetched(self):
+        cache = self._cache()
+        cache.put_verified_bpm("99001", "https://x/test.mp3", 128, 95.0, 1.2, None, 124.0, 0.5)
+        bpm, detect, get, *_ = self._run(cache, reading=(124.0, 1.0))
+        assert bpm is None
+        get.assert_not_called()
+        detect.assert_not_called()
+
+    def test_cached_reading_is_re_decided(self):
+        """A stored confident reading prints even if chosen_bpm wasn't written."""
+        cache = self._cache()
+        cache.put_verified_bpm("99001", "https://x/test.mp3", 128, 95.0, 1.2, None, 124.0, 0.9)
+        bpm, _detect, get, *_ = self._run(cache)
+        assert bpm == 124
+        get.assert_not_called()
+
+    def test_stored_bpm_untouched(self):
+        cache = self._cache()
+        cache.put_verified_bpm("99001", "https://x/test.mp3", 90, 78.7, 2.21, 90)
+        bpm, detect, get, *_ = self._run(cache, declared=90, reading=(120.0, 1.0))
+        assert bpm == 90
+        get.assert_not_called()
+        detect.assert_not_called()
+
+    def test_cached_blank_without_model_is_not_refetched(self):
+        """No model, nothing to gain: don't download previews for nothing."""
+        cache = self._cache()
+        cache.put_verified_bpm("99001", "https://x/test.mp3", 128, 95.0, 1.2, None)
+        get = MagicMock()
+        with patch("beatport.requests.get", get), \
+                patch.dict("sys.modules", _mock_essentia(0.0, 0.0)):
+            result = _verify_bpms(_make_track_data(declared_bpm=128), cache)
+        assert result[0]["bpm"] is None
+        get.assert_not_called()
+        assert cache.get_verified_bpm_detail("99001")["cnn_bpm"] is None   # retried once available
+
+    def test_cached_blanks_survive_missing_essentia(self):
+        """A cached release never needed essentia; wanting a second opinion
+        mustn't make a missing essentia cost the label its cached BPMs."""
+        cache = self._cache()
+        cache.put_verified_bpm("99001", "https://x/a.mp3", 128, 95.0, 1.2, None)
+        cache.put_verified_bpm("99002", "https://x/b.mp3", 128, 128.0, 4.0, 128)
+        data = {**_make_track_data(128), **_make_track_data(128, track_id="99002", idx=1)}
+        with patch.dict("sys.modules", {"essentia": None, "essentia.standard": None}):
+            result = _verify_bpms(data, cache)
+        assert (result[0]["bpm"], result[1]["bpm"]) == (None, 128)
+
+    def test_fresh_track_with_missing_essentia_raises_before_downloading(self):
+        get = MagicMock()
+        with patch("beatport.requests.get", get), \
+                patch.dict("sys.modules", {"essentia": None, "essentia.standard": None}):
+            with pytest.raises((ImportError, TypeError)):
+                _verify_bpms(_make_track_data(declared_bpm=128), self._cache())
+        get.assert_not_called()
+
+    def test_missing_essentia_is_never_cached_as_a_failed_analysis(self):
+        """A failed analysis is cached for good, so an ImportError must raise
+        instead — or installing essentia later would never fill the track."""
+        cache = self._cache()
+        with patch("beatport.requests.get", return_value=MagicMock(content=b"mp3")), \
+                patch.dict("sys.modules", {"essentia": None, "essentia.standard": None}):
+            with pytest.raises(ImportError):
+                beatport._analyze_track("https://x/a.mp3", "99001", 128, cache,
+                                        beatport._Analyzers())
+        assert cache.get_verified_bpm_detail("99001") is None
+
+    def test_download_failure_recorded_and_not_retried(self):
+        cache = self._cache()
+        bpm, detect, *_ = self._run(cache, reading=(124.0, 1.0), download_error=Exception("404"))
+        assert bpm is None
+        detect.assert_not_called()
+        d = cache.get_verified_bpm_detail("99001")
+        assert (d["detected_bpm"], d["cnn_bpm"], d["cnn_confidence"]) == (0.0, 0.0, 0.0)
+        assert not _needs_second_opinion(d, None)
+
+    def test_second_opinion_download_failure_is_retried_later(self):
+        """Offline once must not cost a cached blank its second opinion for good."""
+        cache = self._cache()
+        cache.put_verified_bpm("99001", "https://x/test.mp3", 128, 95.0, 1.2, None)
+        before = cache.get_verified_bpm_detail("99001")
+        bpm, detect, *_ = self._run(cache, reading=(124.0, 1.0), download_error=OSError("offline"))
+        assert bpm is None
+        detect.assert_not_called()
+        assert cache.get_verified_bpm_detail("99001") == before
+        assert _needs_second_opinion(before, None)
+
+    def test_tempocnn_failure_is_blank_and_recorded(self):
+        cache = self._cache()
+        bpm, *_ = self._run(cache, error=RuntimeError("tensorflow fell over"))
+        assert bpm is None
+        d = cache.get_verified_bpm_detail("99001")
+        assert (d["cnn_bpm"], d["cnn_confidence"]) == (0.0, 0.0)
+
+    def test_force_reruns_everything(self):
+        cache = self._cache()
+        cache.put_verified_bpm("99001", "https://x/test.mp3", 128, 95.0, 1.2, None, 124.0, 0.5)
+        bpm, detect, *_ = self._run(cache, reading=(126.0, 0.9), force=True)
+        assert bpm == 126
+        detect.assert_called_once()
+
+    def test_progress_counts_second_opinions(self):
+        cache = self._cache()
+        cache.put_verified_bpm("99001", "https://x/test.mp3", 128, 95.0, 1.2, None)
+        events = []
+        load, detect_patch, _ = _with_tempocnn((124.0, 0.9))
+        with load, detect_patch, \
+                patch("beatport.requests.get", return_value=MagicMock(content=b"mp3")), \
+                patch.dict("sys.modules", _mock_essentia(0.0, 0.0)):
+            _verify_bpms(_make_track_data(128), cache,
+                         progress=lambda *e: events.append(e))
+        assert events[-2:] == [("samples", 1, 1), ("bpm", 1, 1)]
+
+
+@pytest.mark.tempocnn_loader
+class TestTempoCNNModel:
+    """Fetching and verifying the model, with requests mocked."""
+
+    PAYLOAD = b"not really a protobuf"
+
+    @pytest.fixture(autouse=True)
+    def _pin(self, monkeypatch, tmp_path):
+        monkeypatch.setattr("beatport.TEMPOCNN_MODEL_SHA256",
+                            _hashlib.sha256(self.PAYLOAD).hexdigest())
+        self.path = str(tmp_path / "models" / "deepsquare-k16-3.pb")
+        monkeypatch.setattr("beatport.tempocnn_model_file", lambda: self.path)
+
+    def _get(self, content=None, error=None):
+        return patch("beatport.requests.get",
+                     return_value=MagicMock(content=content if content is not None else self.PAYLOAD),
+                     side_effect=error)
+
+    def test_downloads_and_verifies(self):
+        with self._get() as get:
+            assert beatport._ensure_tempocnn_model() == self.path
+        get.assert_called_once_with(beatport.TEMPOCNN_MODEL_URL, timeout=beatport._HTTP_TIMEOUT)
+        assert open(self.path, "rb").read() == self.PAYLOAD
+        assert not _os.path.exists(self.path + ".part")
+
+    def test_verified_file_is_not_downloaded_again(self):
+        with self._get():
+            beatport._ensure_tempocnn_model()
+        with self._get() as get:
+            assert beatport._ensure_tempocnn_model() == self.path
+        get.assert_not_called()
+
+    def test_checksum_mismatch_is_refused(self):
+        with self._get(content=b"tampered"):
+            assert beatport._ensure_tempocnn_model() is None
+        assert not _os.path.exists(self.path)
+
+    def test_corrupt_file_is_replaced(self):
+        _os.makedirs(_os.path.dirname(self.path))
+        open(self.path, "wb").write(b"truncat")
+        with self._get() as get:
+            assert beatport._ensure_tempocnn_model() == self.path
+        get.assert_called_once()
+        assert open(self.path, "rb").read() == self.PAYLOAD
+
+    def test_network_failure(self):
+        with self._get(error=OSError("offline")):
+            assert beatport._ensure_tempocnn_model() is None
+
+    def test_essentia_without_tempocnn(self):
+        """Plain essentia (no TensorFlow): no second opinion, and no download."""
+        class PlainEssentia:
+            pass
+        with self._get() as get:
+            assert beatport._load_tempocnn(PlainEssentia()) is None
+        get.assert_not_called()
+
+    def test_builds_predictor_from_verified_model(self):
+        es = MagicMock()
+        with self._get():
+            assert beatport._load_tempocnn(es) is es.TempoCNN.return_value
+        es.TempoCNN.assert_called_once_with(graphFilename=self.path)
+
+    def test_predictor_that_fails_to_load(self):
+        es = MagicMock()
+        es.TempoCNN.side_effect = RuntimeError("bad graph")
+        with self._get():
+            assert beatport._load_tempocnn(es) is None
+
+    def test_unavailable_model_is_tried_once_per_run(self):
+        es = MagicMock(spec=[])     # no TempoCNN attribute
+        tools = beatport._Analyzers()
+        tools._es = es
+        with patch("beatport._load_tempocnn", wraps=beatport._load_tempocnn) as load:
+            assert tools.tempocnn() is None and tools.tempocnn() is None
+        load.assert_called_once()
+
+
+class TestDetectTempoCNN:
+    def test_reads_global_and_local_estimates(self):
+        es = MagicMock()
+        cnn = MagicMock(return_value=(124.0, [124.0, 124.0, 124.0, 62.0], [0.9] * 4))
+        assert beatport._detect_tempocnn(b"mp3", es, cnn) == (124.0, 0.75)
+        es.MonoLoader.assert_called_once()
+        assert es.MonoLoader.call_args.kwargs["sampleRate"] == 11025
+
+    def test_essentia_warnings_muted_only_for_the_call(self):
+        """TempoCNN logs ~1,300 harmless "No network created" warnings per call."""
+        from types import SimpleNamespace
+        fake = SimpleNamespace(log=SimpleNamespace(warningActive=True))
+        seen = []
+        cnn = MagicMock(side_effect=lambda audio: seen.append(fake.log.warningActive)
+                        or (120.0, [120.0], [1.0]))
+        with patch.dict("sys.modules", {"essentia": fake}):
+            beatport._detect_tempocnn(b"mp3", MagicMock(), cnn)
+            assert seen == [False] and fake.log.warningActive is True
+            cnn.side_effect = RuntimeError("boom")
+            with pytest.raises(RuntimeError):
+                beatport._detect_tempocnn(b"mp3", MagicMock(), cnn)
+            assert fake.log.warningActive is True
+
+    def test_native_stderr_goes_to_the_log(self, capfd, caplog):
+        """TensorFlow's absl/MLIR notices bypass TF_CPP_MIN_LOG_LEVEL; they
+        must not reach dt_label's output, which dt_server shows on failure."""
+        import logging
+        with caplog.at_level(logging.DEBUG, logger="beatport"):
+            with beatport._native_stderr_to_log():
+                _os.write(2, b"I0000 mlir_graph_optimization_pass.cc:425] MLIR V1\n")
+            _os.write(2, b"after\n")
+        err = capfd.readouterr().err
+        assert "MLIR" not in err and "after" in err
+        assert "MLIR V1" in caplog.text
+
+
+class TestBpmVerifiedMigration:
+    def test_old_table_gains_tempocnn_columns(self, tmp_path):
+        db = str(tmp_path / "beatport.db")
+        conn = _sqlite3.connect(db)
+        conn.executescript("""
+            CREATE TABLE bpm_verified (
+                beatport_track_id TEXT PRIMARY KEY, sample_url TEXT NOT NULL,
+                declared_bpm INTEGER, detected_bpm REAL NOT NULL,
+                confidence REAL NOT NULL, chosen_bpm INTEGER,
+                verified_date TEXT NOT NULL);
+            INSERT INTO bpm_verified VALUES ('1', 'u', 128, 95.0, 1.2, NULL, '2026-05-01');
+            INSERT INTO bpm_verified VALUES ('2', 'u', 128, 128.0, 4.0, 128, '2026-05-01');
+        """)
+        conn.commit()
+        conn.close()
+        cache = BeatportCache(db)
+        d1, d2 = cache.get_verified_bpm_detail("1"), cache.get_verified_bpm_detail("2")
+        assert (d1["detected_bpm"], d1["chosen_bpm"], d1["cnn_bpm"], d1["cnn_confidence"]) == (95.0, None, None, None)
+        assert d2["chosen_bpm"] == 128 and d2["verified_date"] == "2026-05-01"
+        assert _needs_second_opinion(d1, None)
+        BeatportCache(db)   # idempotent
+
+    def test_oldest_strict_schema_migrates_through_both_steps(self, tmp_path):
+        db = str(tmp_path / "beatport.db")
+        conn = _sqlite3.connect(db)
+        conn.executescript("""
+            CREATE TABLE bpm_verified (
+                beatport_track_id TEXT PRIMARY KEY, sample_url TEXT NOT NULL,
+                declared_bpm INTEGER NOT NULL, detected_bpm REAL NOT NULL,
+                confidence REAL NOT NULL, chosen_bpm INTEGER NOT NULL,
+                verified_date TEXT NOT NULL);
+            INSERT INTO bpm_verified VALUES ('1', 'u', 128, 128.0, 4.0, 128, '2026-01-01');
+        """)
+        conn.commit()
+        conn.close()
+        cache = BeatportCache(db)
+        cache.put_verified_bpm("2", "u", None, 95.0, 1.2, None, 124.0, 0.9)
+        assert cache.get_verified_bpm_detail("1")["chosen_bpm"] == 128
+        assert cache.get_verified_bpm_detail("2")["cnn_bpm"] == 124.0
+
+
 # ─── _match_tracks on real releases ───────────────────────────────────────────
 #
 # Captured from the cache (Discogs tracklist + the matched Beatport release).

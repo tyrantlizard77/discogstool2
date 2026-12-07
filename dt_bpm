@@ -5,9 +5,11 @@ For each track reports:
   • Beatport declared BPM and track duration
   • Local Essentia analysis: detected BPM, confidence, and the decision taken
     (beatport._choose_bpm — the same decision the label makes)
+  • TempoCNN's reading, when it was consulted (only for otherwise-blank tracks)
   • Final (chosen) BPM
 
-Requires the ``essentia`` Python package.
+Requires the ``essentia-tensorflow`` Python package (plain ``essentia`` works,
+without TempoCNN).
 
 Usage
 -----
@@ -29,8 +31,6 @@ import sys
 
 # Ensure the project root is on sys.path regardless of cwd
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
-import essentia.standard as es  # type: ignore[import-untyped]
 
 from client_interface import DiscogsRelease, ClientException
 import beatport as bp
@@ -66,24 +66,32 @@ def _run_essentia_for_track(
     entry: dict,
     cache: bp.BeatportCache,
     reverify: bool,
+    tools: bp._Analyzers | None = None,
 ) -> dict:
-    """Download the preview and run Essentia for one track entry.
+    """Decide one track's BPM exactly as the label does, for the report.
 
-    Returns a dict with keys: declared_bpm, detected_bpm, confidence,
-    chosen_bpm, decision.  detected_bpm/confidence are None when no preview
-    URL is available for this track.
+    Cached results are re-decided by ``beatport._cached_bpm``; anything that
+    needs analysing goes through ``beatport._analyze_track``, the same code
+    ``_verify_bpms`` runs, including TempoCNN for a cached blank it hasn't seen.
+
+    Returns a dict with keys: declared_bpm, detected_bpm, confidence, cnn_bpm,
+    cnn_confidence, chosen_bpm, decision.  detected_bpm/confidence are None
+    when no preview URL is available for this track.
     """
+    tools = tools or bp._Analyzers()
     declared_bpm = entry.get("bpm")
     sample_url   = entry.get("sample_url")
     bp_track_id  = entry.get("beatport_track_id")
 
     if sample_url is None or bp_track_id is None:
         return {
-            "declared_bpm": declared_bpm,
-            "detected_bpm": None,
-            "confidence":   None,
-            "chosen_bpm":   None,
-            "decision":     "no preview available",
+            "declared_bpm":   declared_bpm,
+            "detected_bpm":   None,
+            "confidence":     None,
+            "cnn_bpm":        None,
+            "cnn_confidence": None,
+            "chosen_bpm":     None,
+            "decision":       "no preview available",
         }
 
     # Check cache first (unless --reverify)
@@ -93,27 +101,23 @@ def _run_essentia_for_track(
             # Decided exactly as the label decides it (beatport._cached_bpm).
             declared = declared_bpm or detail["declared_bpm"]
             chosen, decision = bp._cached_bpm(detail, declared)
+            if bp._needs_second_opinion(detail, chosen) and tools.tempocnn() is not None:
+                record = bp._analyze_track(sample_url, bp_track_id, declared, cache,
+                                           tools, detail=detail)
+                return {"declared_bpm": declared, **record,
+                        "decision": record["decision"] + "  (cached; TempoCNN new)"}
             return {
-                "declared_bpm": declared,
-                "detected_bpm": detail["detected_bpm"],
-                "confidence":   detail["confidence"],
-                "chosen_bpm":   chosen,
-                "decision":     decision + "  (cached)",
+                "declared_bpm":   declared,
+                "detected_bpm":   detail["detected_bpm"],
+                "confidence":     detail["confidence"],
+                "cnn_bpm":        detail["cnn_bpm"],
+                "cnn_confidence": detail["cnn_confidence"],
+                "chosen_bpm":     chosen,
+                "decision":       decision + "  (cached)",
             }
 
-    # Fresh analysis — raises on download or Essentia failure
-    detected_bpm, confidence = bp._analyze_preview(sample_url, es)
-    chosen_bpm, decision = bp._choose_bpm(detected_bpm, confidence, declared_bpm)
-    cache.put_verified_bpm(
-        bp_track_id, sample_url, declared_bpm, detected_bpm, confidence, chosen_bpm,
-    )
-    return {
-        "declared_bpm": declared_bpm,
-        "detected_bpm": detected_bpm,
-        "confidence":   confidence,
-        "chosen_bpm":   chosen_bpm,
-        "decision":     decision,
-    }
+    record = bp._analyze_track(sample_url, bp_track_id, declared_bpm, cache, tools)
+    return {"declared_bpm": declared_bpm, **record}
 
 
 # ── Output formatting ──────────────────────────────────────────────────────────
@@ -152,6 +156,13 @@ def _print_track(
     else:
         print(f"         Essentia:  —")
 
+    cnn, cnn_conf = analysis.get("cnn_bpm"), analysis.get("cnn_confidence")
+    if cnn is not None and cnn_conf is not None:
+        if cnn == 0.0 and cnn_conf == 0.0:
+            print(f"         TempoCNN:  failed")
+        else:
+            print(f"         TempoCNN:  {cnn:>7.2f} BPM   agreement {cnn_conf:.2f}")
+
     print(f"         Decision:  {dec}")
     print(f"         Final BPM: {fin if fin is not None else '—'}")
 
@@ -183,6 +194,11 @@ def main() -> None:
 
     log_level = logging.DEBUG if args.verbose else logging.WARNING
     logging.basicConfig(level=log_level, stream=sys.stderr)
+
+    # One set of analysers for the whole report.  Importing essentia now fails
+    # fast if it's missing, as the old module-level import did.
+    tools = bp._Analyzers()
+    tools.essentia()
 
     release_id = str(args.release_id)
 
@@ -272,7 +288,7 @@ def main() -> None:
         analysis = None
         if bp_entry is not None:
             bp_match_count += 1
-            analysis = _run_essentia_for_track(idx, bp_entry, cache, args.reverify)
+            analysis = _run_essentia_for_track(idx, bp_entry, cache, args.reverify, tools)
             if analysis["detected_bpm"] is not None:
                 essentia_checked += 1
             if (

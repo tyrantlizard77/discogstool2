@@ -24,17 +24,21 @@ Run interactively to set up credentials:
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import logging
 import logging.handlers
 import os
 import re
 import sqlite3
+import sys
+import tempfile
 import time
 import unicodedata
 from abc import ABC, abstractmethod
 from difflib import SequenceMatcher
-from typing import TYPE_CHECKING, Callable, TypedDict, cast
+from typing import TYPE_CHECKING, Callable, Sequence, TypedDict, cast
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import requests
@@ -163,6 +167,17 @@ BPM_AGREE_RATIOS: tuple[tuple[float, str], ...] = (
 )
 BPM_AGREE_TOLERANCE: float = 0.03   # relative, per ratio
 
+# TempoCNN (Schreiber & Müller, deepsquare-k16) is a second opinion, consulted
+# only when the two steps above leave a track blank.  Its confidence is the
+# fraction of its local (per ~12 s window) estimates that agree with the
+# global one within TEMPOCNN_AGREE_TOLERANCE.  The 0.84 threshold comes from
+# the 2026-11 detector survey: every blank it filled at or above 0.84 was
+# backed by at least three independent detectors.
+TEMPOCNN_MIN_CONFIDENCE: float = 0.84
+TEMPOCNN_AGREE_TOLERANCE: float = 0.04
+TEMPOCNN_MODEL_URL = "https://essentia.upf.edu/models/tempo/tempocnn/deepsquare-k16-3.pb"
+TEMPOCNN_MODEL_SHA256 = "0086829d55c252262f2f768ce5c94512bf1ed759cdeb01a863766ed071478798"
+
 # ── Auth config path ───────────────────────────────────────────────────────────
 
 # Paths are resolved per call rather than at import.  As module constants they
@@ -179,6 +194,10 @@ def cache_file() -> str:
 
 def log_file() -> str:
     return util.userfile("beatport.log")
+
+
+def tempocnn_model_file() -> str:
+    return os.path.join(util.datadir(), "models", "deepsquare-k16-3.pb")
 
 
 def __getattr__(name: str):
@@ -344,6 +363,12 @@ class BeatportCache:
         Discogs release IDs for which no Beatport match was found.  Expires
         after NOMATCH_TTL_DAYS days so we retry later (e.g. after the release
         appears on Beatport).
+
+    bpm_verified
+        Preview-audio measurements and the BPM decided from them, keyed by
+        Beatport track ID.  Permanent.  ``cnn_bpm``/``cnn_confidence`` are
+        NULL until TempoCNN has been consulted, which only happens for blanks;
+        0.0/0.0 records an attempt that failed (e.g. no preview to download).
     """
 
     def __init__(self, db_path: str | None = None) -> None:
@@ -379,13 +404,16 @@ class BeatportCache:
                 detected_bpm      REAL NOT NULL,
                 confidence        REAL NOT NULL,
                 chosen_bpm        INTEGER,
-                verified_date     TEXT NOT NULL
+                verified_date     TEXT NOT NULL,
+                cnn_bpm           REAL,
+                cnn_confidence    REAL
             );
         """)
         # Migration: relax NOT NULL on declared_bpm / chosen_bpm for existing DBs.
         # SQLite doesn't support ALTER COLUMN, so we recreate the table if the old
         # strict schema is still in place (detected by a pragma on the column info).
         self._migrate_bpm_verified()
+        self._add_tempocnn_columns()
         self._conn.commit()
 
     def _migrate_bpm_verified(self) -> None:
@@ -409,6 +437,18 @@ class BeatportCache:
                 INSERT INTO bpm_verified SELECT * FROM _bpm_verified_old;
                 DROP TABLE _bpm_verified_old;
             """)
+
+    def _add_tempocnn_columns(self) -> None:
+        """Add the nullable TempoCNN columns to a bpm_verified that predates them.
+
+        Runs after ``_migrate_bpm_verified``, whose rebuild produces the
+        seven-column table.  Existing rows get NULL: TempoCNN not yet consulted.
+        """
+        c = self._conn.cursor()
+        cols = {row["name"] for row in c.execute("PRAGMA table_info(bpm_verified)")}
+        for col in ("cnn_bpm", "cnn_confidence"):
+            if col not in cols:
+                c.execute(f"ALTER TABLE bpm_verified ADD COLUMN {col} REAL")
 
     @staticmethod
     def _today() -> str:
@@ -541,11 +581,14 @@ class BeatportCache:
         """Return the full bpm_verified record for a Beatport track, or None.
 
         Returned dict keys: ``declared_bpm`` (int), ``detected_bpm`` (float),
-        ``confidence`` (float), ``chosen_bpm`` (int), ``verified_date`` (str).
+        ``confidence`` (float), ``chosen_bpm`` (int), ``verified_date`` (str),
+        ``cnn_bpm`` and ``cnn_confidence`` (float, None until TempoCNN has
+        been consulted).
         """
         c = self._conn.cursor()
         c.execute(
-            """SELECT declared_bpm, detected_bpm, confidence, chosen_bpm, verified_date
+            """SELECT declared_bpm, detected_bpm, confidence, chosen_bpm, verified_date,
+                      cnn_bpm, cnn_confidence
                FROM bpm_verified WHERE beatport_track_id=?""",
             (str(beatport_track_id),),
         )
@@ -558,6 +601,8 @@ class BeatportCache:
             "confidence":    float(row["confidence"]),
             "chosen_bpm":    int(row["chosen_bpm"]) if row["chosen_bpm"] is not None else None,
             "verified_date": row["verified_date"],
+            "cnn_bpm":        _opt_float(row["cnn_bpm"]),
+            "cnn_confidence": _opt_float(row["cnn_confidence"]),
         }
 
     def put_verified_bpm(
@@ -568,14 +613,16 @@ class BeatportCache:
         detected_bpm: float,
         confidence: float,
         chosen_bpm: int | None,
+        cnn_bpm: float | None = None,
+        cnn_confidence: float | None = None,
     ) -> None:
         """Cache a BPM verification result."""
         c = self._conn.cursor()
         c.execute(
             """INSERT OR REPLACE INTO bpm_verified
                (beatport_track_id, sample_url, declared_bpm, detected_bpm,
-                confidence, chosen_bpm, verified_date)
-               VALUES (?,?,?,?,?,?,?)""",
+                confidence, chosen_bpm, verified_date, cnn_bpm, cnn_confidence)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
             (
                 str(beatport_track_id),
                 sample_url,
@@ -584,9 +631,15 @@ class BeatportCache:
                 confidence,
                 chosen_bpm,
                 self._today(),
+                cnn_bpm,
+                cnn_confidence,
             ),
         )
         self._conn.commit()
+
+
+def _opt_float(value: object) -> float | None:
+    return float(value) if value is not None else None  # type: ignore[arg-type]
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1594,6 +1647,8 @@ def _choose_bpm(
     detected: float | None,
     confidence: float | None,
     declared: int | None,
+    cnn_bpm: float | None = None,
+    cnn_confidence: float | None = None,
 ) -> tuple[int | None, str]:
     """Decide the BPM to print for one track, and say why.
 
@@ -1607,31 +1662,45 @@ def _choose_bpm(
        same tempo or a simple metrical ratio (``BPM_AGREE_RATIOS``), Beatport's
        figure is used — the two independent sources agree on the tempo, and
        Beatport resolves which octave.
-    3. Otherwise there is no BPM: a blank write zone beats a wrong number.
+    3. Otherwise, a confident in-range TempoCNN reading
+       (``TEMPOCNN_MIN_CONFIDENCE``) is used.  TempoCNN is only run when steps
+       1–2 leave a blank, so it never changes a BPM those steps would print.
+    4. Otherwise there is no BPM: a blank write zone beats a wrong number.
 
     Returns (bpm or None, human-readable reason).
     """
     if detected is None or confidence is None or (detected == 0.0 and confidence == 0.0):
-        return None, "analysis failed → no BPM"
+        why, blank = "analysis failed", "analysis failed → no BPM"
+    else:
+        in_range = BPM_VERIFY_MIN <= detected <= BPM_VERIFY_MAX
+        if in_range and confidence >= BPM_VERIFY_MIN_CONFIDENCE:
+            return round(detected), (
+                f"confidence {confidence:.2f} ≥ {BPM_VERIFY_MIN_CONFIDENCE:.1f} → accepted")
 
-    in_range = BPM_VERIFY_MIN <= detected <= BPM_VERIFY_MAX
-    if in_range and confidence >= BPM_VERIFY_MIN_CONFIDENCE:
-        return round(detected), (
-            f"confidence {confidence:.2f} ≥ {BPM_VERIFY_MIN_CONFIDENCE:.1f} → accepted")
+        why = (f"out of range [{BPM_VERIFY_MIN:.0f}–{BPM_VERIFY_MAX:.0f}]" if not in_range
+               else f"confidence {confidence:.2f} < {BPM_VERIFY_MIN_CONFIDENCE:.1f}")
+        relation = _bpm_relation(detected, declared)
+        if relation:
+            return int(declared), f"{why}, but {relation} Beatport's {declared} → {declared}"  # type: ignore[arg-type]
+        blank = f"{why} → rejected"
 
-    why = (f"out of range [{BPM_VERIFY_MIN:.0f}–{BPM_VERIFY_MAX:.0f}]" if not in_range
-           else f"confidence {confidence:.2f} < {BPM_VERIFY_MIN_CONFIDENCE:.1f}")
-    relation = _bpm_relation(detected, declared)
-    if relation:
-        return int(declared), f"{why}, but {relation} Beatport's {declared} → {declared}"  # type: ignore[arg-type]
-    return None, f"{why} → rejected"
+    # Step 3: TempoCNN's second opinion, when it has been consulted.
+    if cnn_bpm is None or cnn_confidence is None or (cnn_bpm == 0.0 and cnn_confidence == 0.0):
+        return None, blank
+    cnn = f"TempoCNN {cnn_bpm:.0f} at agreement {cnn_confidence:.2f}"
+    if not BPM_VERIFY_MIN <= cnn_bpm <= BPM_VERIFY_MAX:
+        return None, f"{why}; {cnn}, out of range → rejected"
+    if cnn_confidence >= TEMPOCNN_MIN_CONFIDENCE:
+        return round(cnn_bpm), (
+            f"{why}; {cnn} ≥ {TEMPOCNN_MIN_CONFIDENCE:.2f} → {round(cnn_bpm)}")
+    return None, f"{why}; {cnn} < {TEMPOCNN_MIN_CONFIDENCE:.2f} → rejected"
 
 
 def _cached_bpm(detail: dict, declared: int | None) -> tuple[int | None, str]:
     """The BPM to print for an already-analysed track, and why.
 
     A cached result that prints a BPM is kept as stored.  Only blanks are
-    re-decided from the cached measurement with ``_choose_bpm``, which is how
+    re-decided from the cached measurements with ``_choose_bpm``, which is how
     the Beatport-agreement fallback reaches tracks analysed before it existed
     without re-downloading anything.
 
@@ -1639,11 +1708,242 @@ def _cached_bpm(detail: dict, declared: int | None) -> tuple[int | None, str]:
     May 2026 Essentia-only change, whose stored BPM is Beatport's figure:
     34 would go blank and 19 shift by ~1 BPM.  That changes BPMs that already
     print, so it isn't done implicitly; ``--reverify`` re-analyses on request.
+
+    A blank that TempoCNN has not yet been consulted on stays blank here;
+    ``_needs_second_opinion`` says so and the caller runs TempoCNN.
     """
     if detail["chosen_bpm"] is not None:
         return detail["chosen_bpm"], f"{detail['chosen_bpm']} (stored)"
     return _choose_bpm(detail["detected_bpm"], detail["confidence"],
-                       declared or detail["declared_bpm"])
+                       declared or detail["declared_bpm"],
+                       detail["cnn_bpm"], detail["cnn_confidence"])
+
+
+def _needs_second_opinion(detail: dict, bpm: int | None) -> bool:
+    """True for a cached blank that TempoCNN has never been consulted on.
+
+    Those were analysed before TempoCNN existed (or while its model was
+    unavailable).  Re-downloading their preview to run TempoCNN alone is how
+    the cache's existing blanks get filled, one release at a time as they print.
+    """
+    return bpm is None and detail["cnn_bpm"] is None
+
+
+# ── Analysers ─────────────────────────────────────────────────────────────────
+
+class _Analyzers:
+    """Essentia, and TempoCNN when its model is available.
+
+    Both are loaded on first use and at most once per instance, so a fully
+    cached release never imports essentia (slow: it loads TensorFlow), and a
+    run whose tracks Essentia decides on its own never loads the model.
+    """
+
+    def __init__(self) -> None:
+        self._es: object | None = None
+        self._cnn: object | None = None
+        self._cnn_loaded = False
+
+    def essentia(self) -> object:
+        if self._es is None:
+            # Must precede the import: TensorFlow reads it when it loads.
+            os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+            import essentia.standard as es  # type: ignore[import-untyped]
+            self._es = es
+        return self._es
+
+    def tempocnn(self) -> object | None:
+        """The TempoCNN predictor, or None if it can't be loaded (logged once)."""
+        if not self._cnn_loaded:
+            self._cnn_loaded = True
+            try:
+                es = self.essentia()
+            except ImportError as e:
+                log.warning("TempoCNN unavailable: essentia not importable: %s", e)
+                return None
+            self._cnn = _load_tempocnn(es)
+        return self._cnn
+
+
+def _load_tempocnn(es: object) -> object | None:
+    """Build Essentia's TempoCNN predictor, or return None (and say why).
+
+    Every failure degrades to the decision without step 3, which is exactly
+    what printed before TempoCNN existed.
+    """
+    if not hasattr(es, "TempoCNN"):
+        log.warning("TempoCNN unavailable: the installed essentia lacks it "
+                    "(install essentia-tensorflow) — no second opinion on blanks")
+        return None
+    model = _ensure_tempocnn_model()
+    if model is None:
+        return None
+    try:
+        with _native_stderr_to_log():
+            return es.TempoCNN(graphFilename=model)  # type: ignore[attr-defined]
+    except Exception as e:
+        log.warning("TempoCNN unavailable: loading %s failed: %s", model, e)
+        return None
+
+
+def _ensure_tempocnn_model() -> str | None:
+    """Path to the TempoCNN model, downloading it on first use.
+
+    The file is verified against ``TEMPOCNN_MODEL_SHA256`` both after download
+    and on every load, so a truncated or substituted model is never used.
+    Returns None (logged) if it can't be had.
+    """
+    path = tempocnn_model_file()
+    try:
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                if hashlib.sha256(f.read()).hexdigest() == TEMPOCNN_MODEL_SHA256:
+                    return path
+            log.warning("TempoCNN model %s fails its checksum — downloading again", path)
+        log.info("Downloading TempoCNN model from %s", TEMPOCNN_MODEL_URL)
+        resp = requests.get(TEMPOCNN_MODEL_URL, timeout=_HTTP_TIMEOUT)
+        resp.raise_for_status()
+        digest = hashlib.sha256(resp.content).hexdigest()
+        if digest != TEMPOCNN_MODEL_SHA256:
+            log.warning("TempoCNN unavailable: downloaded model has SHA-256 %s, "
+                        "expected %s", digest, TEMPOCNN_MODEL_SHA256)
+            return None
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".part"
+        with open(tmp, "wb") as f:
+            f.write(resp.content)
+        os.replace(tmp, path)
+        return path
+    except Exception as e:
+        log.warning("TempoCNN unavailable: could not fetch its model: %s", e)
+        return None
+
+
+@contextlib.contextmanager
+def _essentia_warnings_off():
+    """Silence Essentia's own logger's warnings for the duration.
+
+    A TempoCNN built before any other Essentia algorithm has *run* (which is
+    how _Analyzers loads it) logs ~1,300 copies of "No network created, or
+    last created network has been deleted..." per call.  Its results are
+    identical either way (checked on real previews), so the warning is noise,
+    and it is emitted asynchronously, too late for _native_stderr_to_log.
+    """
+    elog = getattr(sys.modules.get("essentia"), "log", None)
+    previous = getattr(elog, "warningActive", None)
+    if previous is None:
+        yield
+        return
+    elog.warningActive = False  # type: ignore[union-attr]
+    try:
+        yield
+    finally:
+        elog.warningActive = previous  # type: ignore[union-attr]
+
+
+@contextlib.contextmanager
+def _native_stderr_to_log():
+    """Send native (fd 2) stderr to the debug log for the duration.
+
+    TensorFlow prints absl/MLIR notices straight to fd 2 before its own
+    logging is configured, so TF_CPP_MIN_LOG_LEVEL can't silence them.
+    dt_server merges dt_label's stderr into the job output, where those
+    lines would head every error message.
+    """
+    sys.stderr.flush()
+    saved = os.dup(2)
+    with tempfile.TemporaryFile() as tmp:
+        os.dup2(tmp.fileno(), 2)
+        try:
+            yield
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+            tmp.seek(0)
+            text = tmp.read().decode("utf-8", "replace").strip()
+            if text:
+                log.debug("native stderr: %s", text)
+
+
+def _analyze_track(
+    sample_url: str,
+    bp_track_id: str,
+    declared: int | None,
+    cache: BeatportCache,
+    tools: _Analyzers,
+    detail: dict | None = None,
+    on_downloaded: Callable[[], None] | None = None,
+) -> dict:
+    """Download one track's preview, analyse it, decide its BPM, and cache it.
+
+    With ``detail`` (a cached blank, see ``_needs_second_opinion``) Essentia's
+    stored measurement is reused and only TempoCNN runs.  Otherwise Essentia
+    runs, and TempoCNN only if ``_choose_bpm`` leaves the track blank.
+
+    Failures never raise: a failed download or analysis is cached as 0.0/0.0
+    (and so is not retried), and the track is blank.  The exception is a
+    second opinion whose download fails: the cached row is left as it was,
+    so being offline once doesn't cost the track TempoCNN for good.
+    ``on_downloaded`` is called once the download has been attempted, for
+    progress reporting.
+
+    Returns the record: ``detected_bpm``, ``confidence``, ``cnn_bpm``,
+    ``cnn_confidence``, ``chosen_bpm``, ``decision``.
+    """
+    try:
+        mp3: bytes | None = _download_preview(sample_url)
+    except Exception as e:
+        log.warning("BPM detect: track %s download failed: %s", bp_track_id, e)
+        mp3 = None
+    if on_downloaded is not None:
+        on_downloaded()
+
+    if detail is not None and mp3 is None:
+        bpm, why = _cached_bpm(detail, declared)
+        return {**{k: detail[k] for k in ("detected_bpm", "confidence",
+                                          "cnn_bpm", "cnn_confidence")},
+                "chosen_bpm": bpm, "decision": why + "; TempoCNN retried next time"}
+
+    if detail is not None:
+        detected, confidence = detail["detected_bpm"], detail["confidence"]
+    else:
+        detected, confidence = 0.0, 0.0
+        if mp3 is not None:
+            # Outside the try: a missing essentia must raise, not be cached as
+            # a failed analysis that is never retried.
+            es = tools.essentia()
+            try:
+                detected, confidence = _detect_bpm(mp3, es)
+            except Exception as e:
+                log.warning("BPM detect: track %s analysis failed: %s", bp_track_id, e)
+
+    cnn_bpm: float | None = None
+    cnn_confidence: float | None = None
+    chosen, why = _choose_bpm(detected, confidence, declared)
+    if chosen is None:
+        if mp3 is None:
+            cnn_bpm, cnn_confidence = 0.0, 0.0   # nothing to analyse; don't retry
+        else:
+            cnn = tools.tempocnn()
+            if cnn is not None:
+                try:
+                    cnn_bpm, cnn_confidence = _detect_tempocnn(mp3, tools.essentia(), cnn)
+                except Exception as e:
+                    log.warning("BPM detect: track %s TempoCNN failed: %s", bp_track_id, e)
+                    cnn_bpm, cnn_confidence = 0.0, 0.0
+        chosen, why = _choose_bpm(detected, confidence, declared, cnn_bpm, cnn_confidence)
+
+    log.info("BPM detect: track %s %.1f BPM: %s", bp_track_id, detected, why)
+    cache.put_verified_bpm(bp_track_id, sample_url, declared, detected, confidence,
+                           chosen, cnn_bpm, cnn_confidence)
+    return {
+        "detected_bpm":   detected,
+        "confidence":     confidence,
+        "cnn_bpm":        cnn_bpm,
+        "cnn_confidence": cnn_confidence,
+        "chosen_bpm":     chosen,
+        "decision":       why,
+    }
 
 
 def _verify_bpms(
@@ -1652,15 +1952,15 @@ def _verify_bpms(
     force: bool = False,
     progress: "Callable[[str, int, int], None] | None" = None,
 ) -> dict[int, dict[str, int | None]]:
-    """Determine BPMs from local Essentia analysis of Beatport preview audio.
+    """Determine BPMs from local analysis of Beatport preview audio.
 
     Downloads each matched track's preview MP3 from Beatport's CDN and runs
-    Essentia's RhythmExtractor2013.  What gets printed is decided by
-    ``_choose_bpm``: a confident detection, else Beatport's declared BPM when
-    the detection agrees with it, else ``None`` (blank write zone).
+    Essentia's RhythmExtractor2013, then TempoCNN if that leaves a blank.
+    What gets printed is decided by ``_choose_bpm``.
 
     Cache hits keep a stored BPM; stored blanks are re-decided by
-    ``_cached_bpm``, so the agreement fallback reaches old analyses too.
+    ``_cached_bpm``, so the agreement fallback reaches old analyses too.  A
+    stored blank TempoCNN hasn't seen is re-downloaded for TempoCNN alone.
 
     The transient ``sample_url`` and ``beatport_track_id`` keys are consumed
     here and stripped from the returned dict.
@@ -1676,7 +1976,7 @@ def _verify_bpms(
         If True, ignore cached verification results and re-analyze.
     progress:
         Optional callback ``fn(stage, done, total)`` where stage is
-        ``"samples"`` (preview download) or ``"bpm"`` (Essentia analysis).
+        ``"samples"`` (preview download) or ``"bpm"`` (analysis).
         Only tracks that actually need work are counted, so a fully cached
         release reports nothing.
     """
@@ -1684,7 +1984,8 @@ def _verify_bpms(
     # tracks that genuinely need downloading/analysing.  Doing this first
     # gives an accurate total for progress reporting and lets us skip the
     # (slow) essentia import entirely when everything is cached.
-    pending: list[tuple[int, str, str, int | None]] = []
+    pending: list[tuple[int, str, str, int | None, dict | None]] = []
+    second_opinions: list[tuple[int, str, str, int | None, dict | None]] = []
 
     for idx, entry in track_data.items():
         declared_bpm = entry.get("bpm")   # Beatport's figure, for the agreement check
@@ -1706,14 +2007,24 @@ def _verify_bpms(
                 bpm, why = _cached_bpm(detail, declared_bpm)
                 log.debug("BPM detect: track [%d] cached: %s", idx, why)
                 entry["bpm"] = bpm
+                if _needs_second_opinion(detail, bpm):
+                    second_opinions.append((idx, sample_url, bp_track_id,
+                                            declared_bpm or detail["declared_bpm"], detail))
                 continue
 
-        pending.append((idx, sample_url, bp_track_id, declared_bpm))
+        pending.append((idx, sample_url, bp_track_id, declared_bpm, None))
+
+    tools = _Analyzers()
+    # Re-downloading a cached blank is only worth it if TempoCNN can run.
+    if second_opinions and tools.tempocnn() is not None:
+        pending += second_opinions
 
     if not pending:
         return _strip_transient_keys(track_data)
 
-    import essentia.standard as es  # type: ignore[import-untyped]
+    # Imported before any download, so a missing essentia raises here (and the
+    # label prints without BPMs) rather than after fetching every preview.
+    tools.essentia()
 
     total = len(pending)
 
@@ -1727,39 +2038,11 @@ def _verify_bpms(
     _report("samples", 0)
     _report("bpm", 0)
 
-    for n, (idx, sample_url, bp_track_id, declared_bpm) in enumerate(pending, 1):
-        entry = track_data[idx]
-
-        # Stage 1: download the preview MP3.
-        try:
-            mp3_bytes = _download_preview(sample_url)
-        except Exception as e:
-            log.warning("BPM detect: track [%d] download failed: %s — no BPM", idx, e)
-            cache.put_verified_bpm(
-                bp_track_id, sample_url, declared_bpm or 0, 0.0, 0.0, None,
-            )
-            _report("samples", n)
-            _report("bpm", n)
-            continue
-        _report("samples", n)
-
-        # Stage 2: run Essentia over it.
-        try:
-            detected_bpm, confidence = _detect_bpm(mp3_bytes, es)
-        except Exception as e:
-            log.warning("BPM detect: track [%d] analysis failed: %s — no BPM", idx, e)
-            cache.put_verified_bpm(
-                bp_track_id, sample_url, declared_bpm or 0, 0.0, 0.0, None,
-            )
-            _report("bpm", n)
-            continue
-
-        chosen_bpm, why = _choose_bpm(detected_bpm, confidence, declared_bpm)
-        log.info("BPM detect: track [%d] %.1f BPM: %s", idx, detected_bpm, why)
-        entry["bpm"] = chosen_bpm
-        cache.put_verified_bpm(
-            bp_track_id, sample_url, declared_bpm or 0, detected_bpm, confidence, chosen_bpm,
-        )
+    for n, (idx, sample_url, bp_track_id, declared_bpm, detail) in enumerate(pending, 1):
+        record = _analyze_track(sample_url, bp_track_id, declared_bpm, cache, tools,
+                                detail=detail,
+                                on_downloaded=lambda n=n: _report("samples", n))
+        track_data[idx]["bpm"] = record["chosen_bpm"]
         _report("bpm", n)
 
     return _strip_transient_keys(track_data)
@@ -1772,35 +2055,44 @@ def _download_preview(sample_url: str) -> bytes:
     return resp.content
 
 
-def _detect_bpm(mp3_bytes: bytes, es: object) -> tuple[float, float]:
-    """Run Essentia on preview audio; return (bpm, confidence).
-
-    Raises on analysis failure.
-    """
-    import tempfile
-
+def _load_audio(mp3_bytes: bytes, es: object, **loader_args: object) -> object:
+    """Decode preview MP3 bytes to mono audio with Essentia's MonoLoader."""
     with tempfile.NamedTemporaryFile(suffix=".mp3", delete=True) as tmp:
         tmp.write(mp3_bytes)
         tmp.flush()
+        return es.MonoLoader(filename=tmp.name, **loader_args)()  # type: ignore[attr-defined]
 
-        audio = es.MonoLoader(filename=tmp.name, sampleRate=44100)()  # type: ignore[attr-defined]
-        bpm, _ticks, confidence, _estimates, _intervals = (
-            es.RhythmExtractor2013(method="multifeature")(audio)  # type: ignore[attr-defined]
-        )
 
+def _detect_bpm(mp3_bytes: bytes, es: object) -> tuple[float, float]:
+    """Run Essentia's RhythmExtractor2013 on preview audio; return (bpm, confidence).
+
+    Raises on analysis failure.
+    """
+    audio = _load_audio(mp3_bytes, es, sampleRate=44100)
+    bpm, _ticks, confidence, _estimates, _intervals = (
+        es.RhythmExtractor2013(method="multifeature")(audio)  # type: ignore[attr-defined]
+    )
     return float(bpm), float(confidence)
 
 
-def _analyze_preview(
-    sample_url: str,
-    es: object,
-) -> tuple[float, float]:
-    """Download a preview MP3 and return (bpm, confidence) from Essentia.
+def _tempocnn_confidence(global_bpm: float, local_bpms: Sequence[float]) -> float:
+    """Fraction of TempoCNN's local estimates within tolerance of its global one."""
+    if not local_bpms or global_bpm <= 0:
+        return 0.0
+    tol = TEMPOCNN_AGREE_TOLERANCE * global_bpm
+    return sum(1 for b in local_bpms if abs(b - global_bpm) <= tol) / len(local_bpms)
 
-    Retained as a convenience wrapper; ``_verify_bpms`` calls the two halves
-    separately so download and analysis can be reported as distinct stages.
+
+def _detect_tempocnn(mp3_bytes: bytes, es: object, cnn: object) -> tuple[float, float]:
+    """Run TempoCNN on preview audio; return (bpm, confidence).
+
+    The model expects 11025 Hz input; resampleQuality=4 is what Essentia
+    recommends for it.  Raises on analysis failure.
     """
-    return _detect_bpm(_download_preview(sample_url), es)
+    audio = _load_audio(mp3_bytes, es, sampleRate=11025, resampleQuality=4)
+    with _essentia_warnings_off(), _native_stderr_to_log():
+        global_bpm, local_bpms, _probs = cnn(audio)  # type: ignore[operator]
+    return float(global_bpm), _tempocnn_confidence(float(global_bpm), list(local_bpms))
 
 
 def _strip_transient_keys(

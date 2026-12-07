@@ -42,6 +42,14 @@ and show the same test passing. Prefer real cached data (`tests/conftest.py`
   Continuations are now `label_cont1`, which sorts after `label` (as split
   mode's `disc2_cont1` does). Test was red first (`TestPreviewFileOrder`).
 
+- [ ] **`dt_bpm` prints beatport's DEBUG log to stderr even without `-v`.**
+  `_attach_file_logger` sets the `beatport` logger to DEBUG for its file handler,
+  and records propagate to the stderr handler `dt_bpm`'s `basicConfig` installs,
+  whose level doesn't filter them. dt_label is unaffected (no stderr handler).
+  Probable fix: set the file handler's level only and leave the logger's level
+  alone, or stop propagation. Test first: run `dt_bpm.main()` without `-v` and
+  assert no `DEBUG:` lines reach stderr.
+
 ## Matching gaps (blank today, not wrong)
 
 Not bugs: since one-to-one matching (`4437e14`) these print no BPM rather than
@@ -58,9 +66,23 @@ another track's. Worth closing if they recur.
 - **152 BPM-cache rows from before the May 2026 Essentia-only policy** still
   print Beatport-only figures. Re-deciding them would blank 34 and shift 19 by
   ~1 BPM. Left alone on purpose; `--reverify` re-analyses a release on request.
-- **TempoCNN as a second-opinion BPM detector.** Surveyed 2026-11-13: it would
-  fill ~60% of today's blanks, every new value backed by ≥ 3 independent
-  detectors. Cost: `essentia` → `essentia-tensorflow` (+~440 MB) and a 5 MB model.
+- [x] **TempoCNN as a second-opinion BPM detector.** Added 2026-12-07 as step 3 of
+  `_choose_bpm`, for blanks only. On 30 random house/techno releases it filled 25
+  of 57 blanks, and another detector agreed on 24. **Worth revisiting** if wrong
+  BPMs turn up:
+  - The one probable miss sat exactly on the 0.84 threshold.
+  - On ambient/IDM, half its fills had only Essentia's low-confidence reading
+    behind them.
+
+  Its fills are stored as `chosen_bpm`, but the readings are kept too, so a
+  stricter rule could re-decide them (`WHERE cnn_bpm > 0`) without re-downloading.
+
+## Test suite
+
+- [ ] **Nothing enforces "no network calls in the test suite".** While building
+  TempoCNN, a reordering briefly made `test_no_essentia_raises` fetch a real
+  Beatport URL, and the suite stayed green. A conftest guard that fails any
+  `socket.connect` to a non-local address would catch this the moment it happens.
 
 ## Environment
 

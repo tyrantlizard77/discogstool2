@@ -40,6 +40,11 @@ def pytest_configure(config: pytest.Config) -> None:
         "integration: live network tests requiring real API credentials "
         "(run with: pytest -m integration)",
     )
+    config.addinivalue_line(
+        "markers",
+        "tempocnn_loader: run beatport's real TempoCNN loader instead of the "
+        "default stand-in that reports it unavailable",
+    )
 
 
 def pytest_collection_modifyitems(
@@ -52,6 +57,21 @@ def pytest_collection_modifyitems(
     for item in items:
         if item.get_closest_marker("integration"):
             item.add_marker(skip_integration)
+
+
+@pytest.fixture(autouse=True)
+def _no_tempocnn_by_default(request: pytest.FixtureRequest,
+                            monkeypatch: pytest.MonkeyPatch) -> None:
+    """TempoCNN is unavailable unless a test opts in.
+
+    Any BPM test that ends blank would otherwise reach the real loader, which
+    downloads a 5 MB model over the network.  Tests of TempoCNN either patch
+    ``beatport._load_tempocnn`` with a fake predictor, or are marked
+    ``tempocnn_loader`` to exercise the loader itself with ``requests`` mocked.
+    """
+    if request.node.get_closest_marker("tempocnn_loader"):
+        return
+    monkeypatch.setattr("beatport._load_tempocnn", lambda es: None)
 
 
 # ─── Shared release fixtures ──────────────────────────────────────────────────
