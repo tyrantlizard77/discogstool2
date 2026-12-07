@@ -27,6 +27,8 @@ sanitize(fn)
     any remaining disallowed characters with ``_``.
 """
 
+from __future__ import annotations
+
 import mutagen
 import mutagen.id3
 import sys

@@ -3,7 +3,7 @@ tqdm
 python3-discogs-client
 numpy
 urllib3
-standard-imghdr
+standard-imghdr; python_version >= "3.13"
 Pillow
 brother-ql-inventree
 flask

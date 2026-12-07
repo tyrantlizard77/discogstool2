@@ -15,7 +15,7 @@ import multiprocessing
 import threading
 import hashlib
 import io
-from typing import TypeAlias, TypedDict, cast
+from typing import TypedDict, Union, cast
 from PIL import Image
 
 discogs_auth = util.userfile("discogs_auth")
@@ -160,8 +160,10 @@ def get_client_instance() -> discogs_client.Client:
     return c
 
 
-# Recursive type alias for arbitrary JSON-like values (Python 3.10+)
-JsonValue: TypeAlias = "str | int | float | bool | None | dict[str, JsonValue] | list[JsonValue]"
+# Recursive type alias for arbitrary JSON-like values.  Spelled with Union and
+# string forward references because it is evaluated at runtime, and `X | Y`
+# between types (or typing.TypeAlias) needs Python 3.10.
+JsonValue = Union[str, int, float, bool, None, "dict[str, JsonValue]", "list[JsonValue]"]
 
 
 def scrub_data(data: JsonValue) -> JsonValue:

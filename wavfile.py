@@ -43,7 +43,7 @@ import sys
 import warnings
 import collections
 from operator import itemgetter
-from typing import IO, TypedDict, Sequence
+from typing import IO, TypedDict, Sequence, Union
 
 class WavFileWarning(UserWarning):
     pass
@@ -55,13 +55,14 @@ class WavMarker(TypedDict):
     length: int
 
 
-# Type alias for possible wav data formats
-WavData = (
-    npt.NDArray[numpy.int16]
-    | npt.NDArray[numpy.int32]
-    | npt.NDArray[numpy.uint8]
-    | npt.NDArray[numpy.float32]
-)
+# Type alias for possible wav data formats.  Evaluated at runtime, so it uses
+# Union: `A | B` between types needs Python 3.10.
+WavData = Union[
+    npt.NDArray[numpy.int16],
+    npt.NDArray[numpy.int32],
+    npt.NDArray[numpy.uint8],
+    npt.NDArray[numpy.float32],
+]
 
 _ieee = False
 

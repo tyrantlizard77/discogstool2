@@ -214,6 +214,21 @@ pytest tests/ -x -v        # stop on first failure, verbose
 pytest tests/test_beatport.py  # single module
 ```
 
+**Python 3.9 is the floor.** The project venv may be a newer Homebrew Python, but a stock Mac's `python3 -m venv .venv` (the README setup, and what `install_server.sh` expects) gives the system 3.9. Before the fix, 9 of 15 test modules failed to import there while the 3.13 suite was green. In practice that means:
+
+- `from __future__ import annotations` in **every** module, entry script and test file. Without it, `str | None` in an annotation is evaluated and raises on 3.9 (`libtags.py` was the case).
+- Type aliases built at runtime use `typing.Union`, not `A | B` (`WavData`, `JsonValue`). The same goes for `isinstance(x, A | B)`.
+- No 3.10+ `typing` names (`TypeAlias`, `ParamSpec`, `Self`…), `match`, `zip(strict=)`, `itertools.pairwise`, `hashlib.file_digest`, `tomllib`.
+
+`tests/test_py39_compat.py` enforces these statically on any Python, and `pyrightconfig.json` targets 3.9. Neither replaces running the suite under 3.9:
+
+```bash
+/usr/bin/python3 -m venv /tmp/dt39 && /tmp/dt39/bin/pip install -r requirements.txt pytest
+/tmp/dt39/bin/python -m pytest tests/
+```
+
+On 3.9 urllib3 warns that the system `ssl` is LibreSSL 2.8.3. It is harmless: HTTPS to Discogs, Beatport and Anthropic all work. `requirements.txt` installs `standard-imghdr` only on 3.13+, because `imghdr` is still in the 3.9 standard library.
+
 Tests must be run from a directory _above_ the project root (or with the project on `sys.path`) because the entry-point scripts have no `.py` extension. The `conftest.py` handles `sys.path` setup.
 
 All external APIs (Discogs, Beatport, Anthropic, ffmpeg, printer) are mocked. Tests use in-memory SQLite (`:memory:`) for cache tests. No network calls in the test suite.

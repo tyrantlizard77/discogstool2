@@ -29,6 +29,8 @@ You need the following command-line tools installed:
 
 ### Python Dependencies
 
+Python 3.9 or newer. The Python that ships with macOS (`/usr/bin/python3`, 3.9) works, so Homebrew Python is optional.
+
 ```bash
 pip install -r requirements.txt
 ```
@@ -466,6 +468,13 @@ Stop on the first failure:
 
 ```bash
 python3 -m pytest tests/ -x
+```
+
+The toolkit supports Python 3.9, the version macOS ships. If your venv uses a newer Python, check 3.9 too before relying on a change. `tests/test_py39_compat.py` catches the common 3.10+ constructs on any Python, but only a 3.9 run is proof:
+
+```bash
+/usr/bin/python3 -m venv /tmp/dt39 && /tmp/dt39/bin/pip install -r requirements.txt pytest
+/tmp/dt39/bin/python -m pytest tests/
 ```
 
 The suite covers all modules (`util`, `database`, `libtags`, `client_interface`, `wavfile`, `beatport`) and all top-level scripts (`dt_find`, `dt_label`, `dt_process`, `dt_server`). Scripts without a `.py` extension are loaded as modules using `importlib.machinery.SourceFileLoader`. Network calls and filesystem side-effects are isolated with `unittest.mock` so no Discogs credentials or local files are needed to run the tests.

@@ -10,6 +10,8 @@ Usage:
 Default port: 5679 (configurable; must match the extension setting).
 """
 
+from __future__ import annotations
+
 import sys
 import os
 import json

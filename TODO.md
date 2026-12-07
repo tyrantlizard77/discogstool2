@@ -64,5 +64,14 @@ another track's. Worth closing if they recur.
 
 ## Environment
 
-- **ffmpeg isn't installed on this machine**, though CLAUDE.md lists it as a
-  `dt_process` dependency (`brew install ffmpeg`).
+- [x] **ffmpeg wasn't installed on this machine**, though CLAUDE.md lists it as a
+  `dt_process` dependency. Installed 2026-12-07 (ffmpeg 9.1, Homebrew).
+
+- [ ] **Pillow has no Raqm, so complex scripts aren't shaped.** `features.check('raqm')`
+  is False on both the 3.13 venv (Pillow 12.1) and system 3.9 (Pillow 11.3), and
+  so are `fribidi` and `harfbuzz`. Devanagari and Arabic titles get the right
+  glyphs in the wrong order (see CLAUDE.md, Font fallback). CJK is unaffected,
+  since it needs no shaping. Probable fix: Pillow's wheels bundle a Raqm that loads
+  FriBiDi at runtime, so `brew install fribidi`. Unverified: macOS's loader may not
+  search `/opt/homebrew/lib`. Test first: a label test that renders a Devanagari
+  matra and checks it is drawn before its consonant.

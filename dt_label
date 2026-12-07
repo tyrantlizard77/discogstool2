@@ -17,6 +17,8 @@ Options:
     --delay SECS            Seconds to wait between labels when printing multiple (default: 2)
 """
 
+from __future__ import annotations
+
 import sys
 import os
 import re

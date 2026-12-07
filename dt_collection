@@ -21,6 +21,8 @@ Additional options:
     -v / --verbose           Print each release and file as it is scanned.
 """
 
+from __future__ import annotations
+
 import argparse
 import sys
 

@@ -7,6 +7,8 @@ Also points HOME at a throwaway directory for the whole session, so nothing the
 suite does can reach the real ~/.discogstool.
 """
 
+from __future__ import annotations
+
 import atexit
 import os
 import pwd
