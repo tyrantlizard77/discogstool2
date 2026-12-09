@@ -79,10 +79,12 @@ another track's. Worth closing if they recur.
 
 ## Test suite
 
-- [ ] **Nothing enforces "no network calls in the test suite".** While building
+- [x] **Nothing enforced "no network calls in the test suite".** While building
   TempoCNN, a reordering briefly made `test_no_essentia_raises` fetch a real
-  Beatport URL, and the suite stayed green. A conftest guard that fails any
-  `socket.connect` to a non-local address would catch this the moment it happens.
+  Beatport URL, and the suite stayed green. `conftest.py`'s `_no_network` now
+  blocks non-loopback lookups and connections, and fails the test at teardown
+  even when the app swallowed the error. Tests were red first
+  (`TestSuiteIsolation`). No existing test was leaking.
 
 ## Environment
 

@@ -333,6 +333,12 @@ class TestDataDirIsLazy:
         assert not (tmp_path / ".discogstool").exists()
 
 
+def _forgive_attempts() -> None:
+    """Clear attempts a test made on purpose, so the guard doesn't fail it."""
+    import conftest
+    conftest.network_attempts.clear()
+
+
 class TestSuiteIsolation:
     """The suite must never touch the real ~/.discogstool (see conftest.py)."""
 
@@ -352,3 +358,56 @@ class TestSuiteIsolation:
         files = [h.baseFilename for h in beatport.log.handlers
                  if isinstance(h, logging.handlers.RotatingFileHandler)]
         assert files and all(f.startswith(TEST_HOME) for f in files)
+
+    # ── No network ──────────────────────────────────────────────────────────
+    # Every external API is supposed to be mocked.  While TempoCNN was being
+    # built, a reordering made test_no_essentia_raises fetch a real Beatport
+    # URL and the suite stayed green, because nothing enforced it.
+
+    def test_outbound_connection_is_blocked(self):
+        import socket
+        from conftest import NetworkBlocked
+        # 203.0.113.0/24 is TEST-NET-3: never routable.  The timeout keeps the
+        # unguarded (red) run from hanging.
+        with pytest.raises(NetworkBlocked):
+            socket.create_connection(("203.0.113.1", 80), timeout=2)
+        _forgive_attempts()
+
+    def test_hostname_lookup_is_blocked(self):
+        """A request dies at DNS, before any packet leaves the machine."""
+        import requests
+        from conftest import NetworkBlocked
+        with pytest.raises(NetworkBlocked):
+            requests.get("http://example.invalid/", timeout=2)
+        _forgive_attempts()
+
+    def test_blocked_error_is_not_an_oserror(self):
+        """Code that degrades gracefully on network errors (Beatport, the
+        TempoCNN download) catches OSError and requests' exceptions.  The guard
+        must not be swallowed by those handlers, or a leaking test stays green."""
+        import requests
+        from conftest import NetworkBlocked
+        assert not issubclass(NetworkBlocked, OSError)
+        assert not issubclass(NetworkBlocked, requests.RequestException)
+
+    def test_loopback_is_allowed(self):
+        import socket
+        with socket.socket() as srv:
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+            port = srv.getsockname()[1]
+            socket.create_connection(("localhost", port), timeout=2).close()
+
+    def test_swallowed_attempt_still_fails_the_test(self):
+        """Much of the app catches every Exception around network calls
+        (preview downloads, the TempoCNN model fetch, dt_server's worker), so
+        raising alone can't be relied on.  Every attempt is also recorded, and
+        the guard fails the test at teardown even when the error was caught."""
+        import socket
+        import conftest
+        try:
+            socket.create_connection(("203.0.113.1", 80), timeout=2)
+        except Exception:
+            pass                          # what beatport._download_preview does
+        assert [a for a in conftest.network_attempts if "203.0.113.1" in a]
+        _forgive_attempts()

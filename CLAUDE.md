@@ -248,6 +248,8 @@ Tests must be run from a directory _above_ the project root (or with the project
 
 All external APIs (Discogs, Beatport, Anthropic, ffmpeg, printer) are mocked. Tests use in-memory SQLite (`:memory:`) for cache tests. No network calls in the test suite.
 
+That rule is enforced. `conftest.py`'s autouse `_no_network` patches `socket.getaddrinfo` and `socket.socket.connect`/`connect_ex`, so any non-loopback lookup or connection raises `NetworkBlocked`, whichever client made it. Lookups are blocked too, so a leak fails before a packet leaves the machine. `NetworkBlocked` is deliberately not an `OSError`. But much of the app catches *every* `Exception` around downloads, so raising alone isn't enough: each attempt is also recorded in `conftest.network_attempts`, and the test fails at teardown even if the code under test swallowed the error. Tests marked `integration` are exempt. Before the guard, a reordering during the TempoCNN work made `test_no_essentia_raises` fetch a real Beatport URL and the suite stayed green.
+
 `conftest.py` points `HOME` at a throwaway directory for the whole session, before any test module loads, so nothing in the suite can reach the real `~/.discogstool`. Without it, the first `BeatportMatcher()` a test built attached a file handler to the real `beatport.log`, and every run appended test-fixture lines ("Discogs release 12345 (Test Artist - Test EP)") to the log used for debugging real matches. `TestSuiteIsolation` in `test_util.py` guards it.
 
 ---

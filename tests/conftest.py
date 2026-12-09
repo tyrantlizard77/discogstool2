@@ -10,13 +10,24 @@ suite does can reach the real ~/.discogstool.
 from __future__ import annotations
 
 import atexit
+import ipaddress
 import os
 import pwd
 import shutil
+import socket
 import sys
 import tempfile
+from typing import Iterator
 
 import pytest
+
+
+class NetworkBlocked(RuntimeError):
+    """A test tried to reach a non-local host (see ``_no_network``).
+
+    Deliberately not an ``OSError``: code that degrades gracefully when the
+    network fails would otherwise catch it, and the leaking test stay green.
+    """
 
 # ── Isolate the whole session from the real ~/.discogstool ────────────────────
 # Done at import, before any test module loads.  util.datadir() resolves "~"
@@ -57,6 +68,93 @@ def pytest_collection_modifyitems(
     for item in items:
         if item.get_closest_marker("integration"):
             item.add_marker(skip_integration)
+
+
+# ── No network ────────────────────────────────────────────────────────────────
+
+_LOCAL_NAMES = {"localhost", "localhost.localdomain", "ip6-localhost"}
+
+
+def _is_local(host: object) -> bool:
+    """True for loopback addresses and names; anything else is the internet."""
+    if host is None:                      # getaddrinfo(None, …): a local bind
+        return True
+    if isinstance(host, bytes):
+        host = host.decode("ascii", "replace")
+    if not isinstance(host, str):
+        return False
+    name = host.strip("[]").split("%")[0].lower()
+    if name in _LOCAL_NAMES or name.endswith(".localhost"):
+        return True
+    try:
+        addr = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return addr.is_loopback or addr.is_unspecified
+
+
+# Every blocked attempt in the current test, so it fails even if the app
+# caught NetworkBlocked (much of it catches every Exception around downloads).
+network_attempts: list[str] = []
+
+
+@pytest.fixture(autouse=True)
+def _no_network(request: pytest.FixtureRequest,
+                monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Fail any test that reaches a non-local host.
+
+    Patches name resolution and ``socket.connect`` rather than ``requests``,
+    so every client — requests, urllib, a raw socket, ssl — is covered.
+    Lookups are blocked too, so a leak fails before a packet leaves the
+    machine.  Tests marked ``integration`` (live APIs, skipped by default)
+    are exempt.
+
+    The attempt raises ``NetworkBlocked`` *and* is recorded; a recorded
+    attempt fails the test at teardown, in case the code under test swallowed
+    the exception.
+    """
+    if request.node.get_closest_marker("integration"):
+        yield
+        return
+    network_attempts.clear()
+
+    real_getaddrinfo = socket.getaddrinfo
+    real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+
+    def check(host: object, what: str) -> None:
+        if not _is_local(host):
+            attempt = f"{what} {host!r}"
+            network_attempts.append(attempt)
+            raise NetworkBlocked(
+                f"{request.node.nodeid} tried to {attempt}; "
+                "the test suite must not reach the network (mock it)")
+
+    def getaddrinfo(host, *args, **kwargs):
+        check(host, "resolve")
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    def _target(address: object) -> object:
+        # AF_INET/AF_INET6 addresses are tuples; AF_UNIX paths are local.
+        return address[0] if isinstance(address, tuple) else None
+
+    def connect(self, address):
+        check(_target(address), "connect to")
+        return real_connect(self, address)
+
+    def connect_ex(self, address):
+        check(_target(address), "connect to")
+        return real_connect_ex(self, address)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
+    yield
+    if network_attempts:
+        attempts, network_attempts[:] = list(network_attempts), []
+        pytest.fail("test reached for the network (the error may have been "
+                    "caught by the code under test): " + "; ".join(attempts),
+                    pytrace=False)
 
 
 @pytest.fixture(autouse=True)
