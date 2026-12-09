@@ -42,13 +42,11 @@ and show the same test passing. Prefer real cached data (`tests/conftest.py`
   Continuations are now `label_cont1`, which sorts after `label` (as split
   mode's `disc2_cont1` does). Test was red first (`TestPreviewFileOrder`).
 
-- [ ] **`dt_bpm` prints beatport's DEBUG log to stderr even without `-v`.**
-  `_attach_file_logger` sets the `beatport` logger to DEBUG for its file handler,
-  and records propagate to the stderr handler `dt_bpm`'s `basicConfig` installs,
-  whose level doesn't filter them. dt_label is unaffected (no stderr handler).
-  Probable fix: set the file handler's level only and leave the logger's level
-  alone, or stop propagation. Test first: run `dt_bpm.main()` without `-v` and
-  assert no `DEBUG:` lines reach stderr.
+- [x] **`dt_bpm` printed beatport's DEBUG log to stderr even without `-v`.**
+  beatport sets its own logger to DEBUG for `beatport.log`, and a propagated
+  record skips the root's level, so `basicConfig`'s level-less stderr handler
+  printed it (22 lines on r7212084). The stderr handler now carries the level.
+  Tests were red first (`TestMainLogging`); the file still gets DEBUG.
 
 ## Matching gaps (blank today, not wrong)
 

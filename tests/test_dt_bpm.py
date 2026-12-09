@@ -7,7 +7,7 @@ Covers:
   - BeatportCache.get_verified_bpm_detail: missing entry, present entry
   - _run_essentia_for_track: no preview, cache hit, cache miss (fresh analysis),
     reverify bypasses cache
-  - main(): no-Beatport-match path, successful run with mocked pipeline
+  - main(): beatport's DEBUG logging reaches stderr only with -v
 """
 
 from __future__ import annotations
@@ -471,3 +471,56 @@ class TestMain:
                 dt_bpm.main()
 
         mock_analyze.assert_called_once()
+
+
+# ─── main(): logging ──────────────────────────────────────────────────────────
+
+class TestMainLogging:
+    """beatport's logger is set to DEBUG so beatport.log gets every matching
+    decision.  Those records used to propagate to the stderr handler dt_bpm's
+    basicConfig installed — which had no level of its own — so a plain
+    `dt_bpm <id>` printed beatport's DEBUG lines without -v."""
+
+    def _run(self, monkeypatch, *flags):
+        """Run main() with a root logger as a real CLI run sees it: no
+        handlers.  basicConfig does nothing when the root has any, and pytest
+        adds its own when the test body starts — after fixtures run, so this
+        can't be a fixture (that version passed without the fix)."""
+        import logging
+        import beatport
+        root = logging.getLogger()
+        monkeypatch.setattr(root, "handlers", [])
+        monkeypatch.setattr(root, "level", root.level)
+        from conftest import _cheap_and_deep_data, make_release
+        monkeypatch.setattr(sys, "argv", ["dt_bpm", "3854655", *flags])
+        monkeypatch.setattr(beatport._Analyzers, "essentia", lambda self: None)
+        monkeypatch.setattr(dt_bpm, "DiscogsRelease",
+                            lambda rid: make_release(_cheap_and_deep_data()))
+        # No matchers: the search reaches nothing, logs at DEBUG, and main()
+        # exits on "No Beatport match".
+        cache = beatport.BeatportCache(":memory:")
+        real_matcher = beatport.BeatportMatcher
+        monkeypatch.setattr(dt_bpm.bp, "BeatportMatcher",
+                            lambda: real_matcher(matchers=[], cache=cache))
+        with pytest.raises(SystemExit):
+            dt_bpm.main()
+
+    @staticmethod
+    def _beatport_log() -> str:
+        import beatport
+        with open(beatport.log_file(), encoding="utf-8") as f:
+            return f.read()
+
+    def test_no_debug_on_stderr_without_verbose(self, monkeypatch, capsys):
+        self._run(monkeypatch)
+        err = capsys.readouterr().err
+        assert "DEBUG" not in err, err
+
+    def test_beatport_log_still_gets_debug(self, monkeypatch):
+        """The fix must quiet stderr, not the log file."""
+        self._run(monkeypatch)
+        assert "DEBUG" in self._beatport_log()
+
+    def test_verbose_shows_debug(self, monkeypatch, capsys):
+        self._run(monkeypatch, "-v")
+        assert "DEBUG" in capsys.readouterr().err

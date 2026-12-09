@@ -193,7 +193,13 @@ def main() -> None:
     args = parser.parse_args()
 
     log_level = logging.DEBUG if args.verbose else logging.WARNING
-    logging.basicConfig(level=log_level, stream=sys.stderr)
+    # The level goes on the handler, not only the root.  beatport sets its own
+    # logger to DEBUG so beatport.log gets every decision, and a propagated
+    # record skips the root logger's level, so a level-less handler printed
+    # beatport's DEBUG lines without -v.
+    stderr_handler = logging.StreamHandler(sys.stderr)
+    stderr_handler.setLevel(log_level)
+    logging.basicConfig(level=log_level, handlers=[stderr_handler])
 
     # One set of analysers for the whole report.  Importing essentia now fails
     # fast if it's missing, as the old module-level import did.
