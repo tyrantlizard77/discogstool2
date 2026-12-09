@@ -29,6 +29,14 @@ fi
 
 mkdir -p "$LOG_DIR" "$(dirname "$PLIST_DST")"
 
+# Pillow shapes Devanagari/Arabic/Hebrew only if it can dlopen FriBiDi
+# (brew install fribidi).  It searches the loader's fallback path, which
+# lacks Homebrew's lib: a Homebrew Python finds it anyway, the macOS system
+# Python doesn't.  Prepending it is harmless for the former and fixes the
+# latter; dt_label, started by dt_server, inherits it.
+BREW_LIB="$( (brew --prefix 2>/dev/null || echo /opt/homebrew) | tr -d '\n')/lib"
+DYLD_FALLBACK="$BREW_LIB:/usr/local/lib:/usr/lib"
+
 # Unload any existing agent before rewriting
 launchctl unload "$PLIST_DST" 2>/dev/null || true
 
@@ -49,6 +57,12 @@ cat > "$PLIST_DST" <<EOF
 
   <key>WorkingDirectory</key>
   <string>$SCRIPT_DIR</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>DYLD_FALLBACK_LIBRARY_PATH</key>
+    <string>$DYLD_FALLBACK</string>
+  </dict>
 
   <key>RunAtLoad</key>
   <true/>

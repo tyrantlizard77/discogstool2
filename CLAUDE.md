@@ -42,6 +42,7 @@ sign_extension.sh     AMO signing for the Firefox build
 publish_chrome.sh     Chrome Web Store upload/publish (unlisted)
 docs/                 Chrome Web Store setup guide
 requirements.txt      Python dependencies
+Brewfile              Homebrew dependencies (`brew bundle`)
 ```
 
 All entry-point scripts have no `.py` extension. Tests load them via `importlib.machinery.SourceFileLoader`.
@@ -335,9 +336,16 @@ python3 beatport.py --clear-match 12345678      # remove cached result
 ```
 
 ### System dependencies (macOS)
+
+`Brewfile` lists them; `brew bundle` installs them, `brew bundle check` reports what's missing. Keep it, README's table and this list in step (`tests/test_brewfile.py` checks the first two).
+
 - `ffmpeg` — audio encoding, loudnorm filter
 - `flac` — FLAC decoding
+- `fribidi` — lets Pillow shape complex scripts (see Font fallback)
+- `node` — runs `tests/js/popup_harness.js`; npm installs `web-ext` for `sign_extension.sh`
 - Brother QL driver — `pip install brother-ql-inventree` (for physical printing)
+
+A Homebrew upgrade can strand one formula on another's old library: after `brew install ffmpeg` upgraded `llhttp`, `node` failed to load and every extension test errored until `brew upgrade node`. If node-based tests fail with a `dyld` error, that's the cause, not the code.
 
 ---
 
@@ -436,15 +444,35 @@ fallback face, so that row's Latin text will not match Arial elsewhere on the la
 
 **Complex scripts need shaping, not just glyphs.** Devanagari reorders matras
 (`ि` is stored after its consonant but renders before it) and forms conjuncts;
-Arabic needs contextual joining. Pillow only does this when built with
-Raqm/HarfBuzz, which it selects automatically when available. Verify with:
+Arabic needs contextual joining; Hebrew runs right to left. Pillow does this only
+through Raqm, which its wheels bundle (with HarfBuzz) but which `dlopen`s
+**FriBiDi** at run time, by the names `libfribidi.dylib` and
+`/usr/local/lib/libfribidi.dylib`. Without it every label renders in Pillow's
+BASIC layout: non-Latin titles get correct glyphs in the wrong order — subtly
+wrong rather than obviously broken. Verify with:
 
 ```bash
 .venv/bin/python3 -c "from PIL import features; print(features.check('raqm'))"
 ```
 
-If this is False, non-Latin titles render with correct glyphs in the wrong order —
-subtly wrong rather than obviously broken.
+Where it's found depends on the Python. A Homebrew Python finds
+`/opt/homebrew/lib` by itself. The macOS system Python (3.9) doesn't, and neither
+a `~/lib` symlink nor preloading the library with `ctypes` helps (both tried);
+only `DYLD_FALLBACK_LIBRARY_PATH` does, and the loader reads it at process start,
+so code can't set it. `install_server.sh` puts it in the launchd plist (launchd
+passes it through, and the `dt_label` subprocess inherits it); interactive use
+needs it in the shell profile (README).
+
+So that it is never silent, `_font_for()` warns once per string on stderr when
+`_needs_shaping()` (combining marks, or RTL letters)
+and `_can_shape()` is False. `TestComplexScriptShaping` checks the shaping
+itself by comparing against the same face forced to `Layout.BASIC`; it skips
+where Raqm is missing, so a machine without FriBiDi doesn't fail the suite.
+
+**Raqm changes Latin too.** Once Raqm is active, Pillow lays out *all* text
+through it, so Latin gets the font's kerning and runs slightly narrower than
+under BASIC. Layout is measured by the same engine that draws, so the QR can't
+collide; at most a line that used to wrap may now fit.
 
 ---
 

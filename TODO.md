@@ -89,11 +89,12 @@ another track's. Worth closing if they recur.
 - [x] **ffmpeg wasn't installed on this machine**, though CLAUDE.md lists it as a
   `dt_process` dependency. Installed 2026-12-07 (ffmpeg 9.1, Homebrew).
 
-- [ ] **Pillow has no Raqm, so complex scripts aren't shaped.** `features.check('raqm')`
-  is False on both the 3.13 venv (Pillow 12.1) and system 3.9 (Pillow 11.3), and
-  so are `fribidi` and `harfbuzz`. Devanagari and Arabic titles get the right
-  glyphs in the wrong order (see CLAUDE.md, Font fallback). CJK is unaffected,
-  since it needs no shaping. Probable fix: Pillow's wheels bundle a Raqm that loads
-  FriBiDi at runtime, so `brew install fribidi`. Unverified: macOS's loader may not
-  search `/opt/homebrew/lib`. Test first: a label test that renders a Devanagari
-  matra and checks it is drawn before its consonant.
+- [x] **Pillow had no Raqm, so complex scripts weren't shaped.** Pillow's wheels
+  bundle Raqm but `dlopen` FriBiDi at run time. FriBiDi is now installed (2026-12-09,
+  `Brewfile`); the Homebrew 3.13 venv finds it, and the system 3.9 needs
+  `DYLD_FALLBACK_LIBRARY_PATH` (README; `install_server.sh` sets it for
+  dt_server). `dt_label` now warns when text needs shaping it can't get.
+  Tests were red first (`TestComplexScriptShaping`: the shaping test on 3.9
+  without FriBiDi, the warning tests everywhere). r37718007 A2 now reads
+  "दुनिया", not "दुनयिा". Side effect: Raqm kerns Latin too; across 1275 cached
+  releases 3 continuous labels get 38–50 px shorter and nothing else changes.

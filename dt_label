@@ -27,6 +27,8 @@ import json
 import math
 import socket
 import argparse
+import functools
+import unicodedata
 import logging
 
 # Allow importing sibling modules from this project directory
@@ -34,7 +36,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import util
 import client_interface
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, features
 import qrcode
 
 log = logging.getLogger(__name__)
@@ -314,6 +316,45 @@ def _missing_chars(path, text):
     return [ch for ch in dict.fromkeys(text) if not _covers(path, ch)]
 
 
+@functools.lru_cache(maxsize=None)
+def _can_shape():
+    """True if Pillow can shape complex scripts.
+
+    Pillow ships Raqm but loads FriBiDi at runtime, from the loader's default
+    paths.  A Homebrew Python finds Homebrew's /opt/homebrew/lib; the macOS
+    system Python needs DYLD_FALLBACK_LIBRARY_PATH (see README).
+    """
+    return bool(features.check("raqm"))
+
+
+def _needs_shaping(text):
+    """True if `text` lays out wrongly without Raqm.
+
+    Combining marks (Devanagari's vowel signs, Thai's, Arabic's harakat) must
+    be reordered or positioned, and right-to-left letters reversed.  Latin
+    (Discogs sends accents precomposed) and CJK need no shaping.
+    """
+    for ch in text:
+        if unicodedata.category(ch) in ("Mn", "Mc"):
+            return True
+        if unicodedata.bidirectional(ch) in ("R", "AL"):
+            return True
+    return False
+
+
+_warned_unshaped = set()   # strings already warned about
+
+
+def _warn_if_unshaped(text):
+    if text in _warned_unshaped or not _needs_shaping(text) or _can_shape():
+        return
+    _warned_unshaped.add(text)
+    print(f"  Warning: {text!r} needs complex-script shaping, which Pillow "
+          f"can't do without FriBiDi; it will print with its letters in the "
+          f"wrong order.  Fix: brew install fribidi (see README).",
+          file=sys.stderr)
+
+
 def _font_for(style, size, text):
     """Return a font that can actually render `text`.
 
@@ -327,6 +368,7 @@ def _font_for(style, size, text):
     """
     if not isinstance(text, str) or not text:
         return make_font(style, size)
+    _warn_if_unshaped(text)
 
     primary = _find_font_path(style)
     if primary and not _missing_chars(primary, text):

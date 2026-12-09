@@ -21,11 +21,31 @@ discogstool2 helps you process audio recordings from vinyl records and automatic
 
 ### System Dependencies
 
-You need the following command-line tools installed:
+On macOS, everything is in the [`Brewfile`](Brewfile):
 
-- **ffmpeg**: Audio conversion and normalization (`brew install ffmpeg` on macOS, `apt install ffmpeg` on Ubuntu)
-- **flac**: FLAC decoding (`brew install flac` on macOS, `apt install flac` on Ubuntu)
-- **normalize-audio** or **normalize**: (Optional) Only needed if using `--legacy-normalize` flag (`brew install normalize` on macOS, `apt install normalize-audio` on Ubuntu)
+```bash
+brew bundle
+```
+
+| Tool | Used by | Ubuntu |
+|------|---------|--------|
+| **ffmpeg** | `dt_process`: loudness normalisation, AIFF/ALAC encoding | `apt install ffmpeg` |
+| **flac** | `dt_process`: decoding pre-split `.flac` tracks | `apt install flac` |
+| **fribidi** | `dt_label`: shaping Devanagari, Arabic and Hebrew titles (see below) | `apt install libfribidi0` |
+| **node** | the extension tests; `sign_extension.sh` (npm, for `web-ext`) | `apt install nodejs npm` |
+| **normalize** (optional) | `dt_process --legacy-normalize` only | `apt install normalize-audio` |
+
+**Why fribidi.** Pillow lays out complex scripts (Devanagari's reordered vowel signs, Arabic's joined letters, right-to-left Hebrew) only through Raqm, which it ships but which loads FriBiDi at run time. Without it those titles print with the right letters in the wrong order, and `dt_label` warns on stderr. A Homebrew Python finds Homebrew's FriBiDi by itself. The macOS system Python (3.9) doesn't search `/opt/homebrew/lib`, so with it, export this in your shell profile (`install_server.sh` sets it for dt_server):
+
+```bash
+export DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib:/usr/local/lib:/usr/lib
+```
+
+Check with:
+
+```bash
+.venv/bin/python3 -c "from PIL import features; print(features.check('raqm'))"
+```
 
 ### Python Dependencies
 
@@ -53,7 +73,7 @@ You need a Discogs account. On first run, the tool will:
 ## Installation
 
 1. Clone this repository
-2. Install system dependencies (ffmpeg, normalize, flac)
+2. Install system dependencies: `brew bundle` (see [System Dependencies](#system-dependencies))
 3. Install Python dependencies: `pip install -r requirements.txt`
 4. Make the scripts executable: `chmod +x dt_process dt_collection`
 

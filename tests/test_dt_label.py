@@ -28,6 +28,7 @@ import tempfile
 from unittest.mock import patch, MagicMock
 
 import pytest
+from PIL import Image, ImageChops, ImageDraw, ImageFont, features
 
 # ── Load dt_label as a module (it has no .py extension) ──────────────────────
 
@@ -762,6 +763,7 @@ def clear_font_caches():
         dt_label._notdef_cache.clear()
         dt_label._font_obj_cache.clear()
         dt_label._warned_missing.clear()
+        dt_label._warned_unshaped.clear()
     _clear()
     yield
     _clear()
@@ -796,31 +798,31 @@ class TestFontFallback:
         font = dt_label._font_for("regular", 38, "Angel Edit")
         assert font.path == dt_label._find_font_path("regular")
 
-    def test_falls_back_to_face_with_glyphs(self, clear_font_caches):
+    def test_falls_back_to_face_with_glyphs(self, monkeypatch, clear_font_caches):
         """A face covering the string must be chosen over the Latin primary."""
         good = _font_with(_DEVANAGARI)
         if not good:
             pytest.skip("no Devanagari-capable font installed")
-        dt_label._FONT_CANDIDATES["devanagari"] = [good]
+        monkeypatch.setitem(dt_label._FONT_CANDIDATES, "devanagari", [good])
         dt_label._font_path_cache.clear()
         font = dt_label._font_for("regular", 38, _DEVANAGARI)
         assert dt_label._missing_chars(font.path, _DEVANAGARI) == []
 
-    def test_mixed_script_needs_whole_string_coverage(self, clear_font_caches):
+    def test_mixed_script_needs_whole_string_coverage(self, monkeypatch, clear_font_caches):
         """Fallback must cover Latin too — Pillow draws the run in one face."""
         mixed = _DEVANAGARI + " (Original Mix)"
         good = _font_with(mixed)
         if not good:
             pytest.skip("no font covering both scripts installed")
-        dt_label._FONT_CANDIDATES["devanagari"] = [good]
+        monkeypatch.setitem(dt_label._FONT_CANDIDATES, "devanagari", [good])
         dt_label._font_path_cache.clear()
         font = dt_label._font_for("regular", 38, mixed)
         assert dt_label._missing_chars(font.path, mixed) == []
 
-    def test_warns_once_when_nothing_covers(self, clear_font_caches, capsys):
+    def test_warns_once_when_nothing_covers(self, monkeypatch, clear_font_caches, capsys):
         """Unrenderable text warns on stderr but still returns a usable font."""
         for style in dt_label._FALLBACK_ORDER:
-            dt_label._FONT_CANDIDATES[style] = []
+            monkeypatch.setitem(dt_label._FONT_CANDIDATES, style, [])
         dt_label._font_path_cache.clear()
         font = dt_label._font_for("regular", 38, _DEVANAGARI)
         assert font is not None
@@ -833,6 +835,64 @@ class TestFontFallback:
     def test_empty_and_non_string_are_safe(self, clear_font_caches):
         assert dt_label._font_for("regular", 38, "") is not None
         assert dt_label._font_for("regular", 38, None) is not None
+
+
+class TestComplexScriptShaping:
+    """Devanagari reorders and joins (the vowel sign in "कि" is stored after
+    its consonant but drawn before it); Arabic joins; Hebrew runs right to
+    left.  Pillow does that only with Raqm, which it ships but which needs
+    FriBiDi at runtime — absent, these print the right glyphs in the wrong
+    order, which looks plausible and is wrong."""
+
+    _SYLLABLE = "कि"
+
+    @pytest.mark.skipif(not features.check("raqm"),
+                        reason="Pillow can't shape without FriBiDi "
+                               "(brew install fribidi; see README)")
+    def test_devanagari_is_shaped(self, clear_font_caches):
+        font = dt_label._font_for("regular", 60, self._SYLLABLE)
+        if dt_label._missing_chars(font.path, self._SYLLABLE):
+            pytest.skip("no Devanagari-capable font installed")
+        unshaped = ImageFont.truetype(font.path, 60, index=font.index,
+                                      layout_engine=ImageFont.Layout.BASIC)
+
+        def ink(f):
+            img = Image.new("L", (300, 120), 255)
+            ImageDraw.Draw(img).text((20, 10), self._SYLLABLE, font=f, fill=0)
+            return img
+
+        shaped_img, basic_img = ink(font), ink(unshaped)
+        assert ImageChops.difference(shaped_img, basic_img).getbbox() is not None
+        # Unshaped, the sign is drawn after the consonant as a separate glyph;
+        # shaped, it tucks in front, so the syllable is markedly narrower.
+        shaped_w = ImageChops.invert(shaped_img).getbbox()
+        basic_w = ImageChops.invert(basic_img).getbbox()
+        assert shaped_w[2] - shaped_w[0] < 0.85 * (basic_w[2] - basic_w[0])
+
+    @pytest.mark.parametrize("text", ["कि", "مرحبا", "שלום", "Mix (कि)"])
+    def test_warns_once_when_shaping_is_unavailable(self, text, monkeypatch,
+                                                    clear_font_caches, capsys):
+        monkeypatch.setattr(dt_label, "_can_shape", lambda: False)
+        dt_label._font_for("regular", 38, text)
+        err = capsys.readouterr().err
+        assert "fribidi" in err and text in err
+        dt_label._font_for("regular", 38, text)
+        assert capsys.readouterr().err == ""     # once per string
+
+    @pytest.mark.parametrize("text", ["Angel Edit", "Café Olé", "東京", "Ü"])
+    def test_no_warning_for_text_that_needs_no_shaping(self, text, monkeypatch,
+                                                       clear_font_caches, capsys):
+        """Latin (accents are precomposed) and CJK lay out correctly without
+        Raqm, so they mustn't cry wolf."""
+        monkeypatch.setattr(dt_label, "_can_shape", lambda: False)
+        dt_label._font_for("regular", 38, text)
+        assert "fribidi" not in capsys.readouterr().err
+
+    def test_no_warning_when_shaping_works(self, monkeypatch,
+                                           clear_font_caches, capsys):
+        monkeypatch.setattr(dt_label, "_can_shape", lambda: True)
+        dt_label._font_for("regular", 38, "कि")
+        assert "fribidi" not in capsys.readouterr().err
 
 
 # ─── Printer send ─────────────────────────────────────────────────────────────
