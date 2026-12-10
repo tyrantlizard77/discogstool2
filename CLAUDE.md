@@ -146,7 +146,7 @@ Why step 2 exists: Essentia is poor at breakbeats. On r38807421 (drum & bass, Be
 
 Why step 3 exists: Essentia leaves many tracks blank that it nearly gets right. On a seeded sample of 30 house/techno releases (2026-12-07), TempoCNN filled 25 of 57 blanks. Of those, librosa, Essentia's unconfident reading or Beatport agreed at the same tempo on 24, and two of them agreed on 18. The one probable miss was at exactly 0.84 (*You've Never Been to Konotop*: 120, where Essentia and librosa both heard ~162). On ambient/IDM releases it is weaker: half its fills there had only Essentia's low-confidence reading behind them. Beatport was no help as a referee: on these tracks it was often far off (83 for a 133).
 
-**The TempoCNN model is in git, as ONNX** (`models/deepsquare-k16-3.onnx`, 4.8 MB), and runs on `onnxruntime` with plain `essentia`. Essentia's own `TempoCNN` needs `essentia-tensorflow`, and TensorFlow was ~460 MB of its ~480 MB install, too much to ship in an app for one second opinion. `_TempoCNN` reproduces Essentia's algorithm at its defaults:
+**The TempoCNN model is in git, as ONNX** (`models/deepsquare-k16-3.onnx`, 4.8 MB), and runs on `onnxruntime` with plain `essentia`. Essentia's own `TempoCNN` needs `essentia-tensorflow`, and TensorFlow was ~460 MB of its ~510 MB install, too much to ship in an app for one second opinion. `_TempoCNN` reproduces Essentia's algorithm at its defaults:
 
 - Essentia's own `TensorflowInputTempoCNN` computes the mel bands; plain essentia has it.
 - They are cut into 256-frame patches every 128 frames, and the last partial patch is dropped.

@@ -79,7 +79,7 @@ another track's. Worth closing if they recur.
   Its fills are stored as `chosen_bpm`, but the readings are kept too, so a
   stricter rule could re-decide them (`WHERE cnn_bpm > 0`) without re-downloading.
 - [x] **TempoCNN without TensorFlow.** essentia-tensorflow's TensorFlow was ~460 MB
-  of a ~480 MB install, too much for the DMG app. The model is now converted to
+  of a ~510 MB install, too much for the DMG app. The model is now converted to
   ONNX (`models/`) and run on onnxruntime with plain essentia. It gave the same
   readings as TensorFlow on 110 previews, including all 70 then cached.
 

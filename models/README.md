@@ -3,7 +3,7 @@
 `deepsquare-k16-3.onnx` is the TempoCNN network that `beatport.py` consults
 for a second opinion on otherwise-blank BPMs (step 3 of `_choose_bpm`). It is
 run with ONNX Runtime, so the project doesn't need TensorFlow. TensorFlow is
-about 460 MB of the 480 MB that `essentia-tensorflow` installs.
+about 460 MB of the 510 MB that `essentia-tensorflow` installs.
 
 ## Provenance
 

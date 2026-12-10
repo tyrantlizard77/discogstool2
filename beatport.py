@@ -175,7 +175,7 @@ TEMPOCNN_AGREE_TOLERANCE: float = 0.04
 # The model runs on ONNX Runtime, from a copy in the repository converted from
 # Essentia's deepsquare-k16-3.pb (models/README.md: provenance, licence, how to
 # rebuild).  Running Essentia's own TempoCNN instead needs essentia-tensorflow,
-# whose bundled TensorFlow is ~460 MB of a ~480 MB install.
+# whose bundled TensorFlow is ~460 MB of a ~510 MB install.
 TEMPOCNN_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                               "models", "deepsquare-k16-3.onnx")
 # Fixed by the model's training (Essentia's TensorflowPredictTempoCNN hardcodes
