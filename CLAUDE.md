@@ -9,7 +9,7 @@ Reference guide for AI-assisted development on this codebase.
 A Python toolkit for digitising vinyl records and managing a Discogs collection. The core workflow:
 
 1. Record vinyl sides in Reaper, exporting WAV files with region markers at track boundaries
-2. Run `dt_process` to split by region, fetch metadata from Discogs, EBU-R128 normalise, convert to AIFF/ALAC, embed cover art and tags
+2. Run `dt_process` to split by region, fetch metadata from Discogs, peak-normalise, convert to AIFF/ALAC, embed cover art and tags
 3. Optionally run `dt_label` (or trigger it via the browser extension + `dt_server`) to print a Brother thermal sleeve label
 4. Use `dt_collection` to compare local files against a Discogs collection export and update stale metadata
 
@@ -104,10 +104,17 @@ File patterns:
 Pipeline per track (multiprocessing.Pool, one worker per CPU):
 1. Split WAV at region markers
 2. Fetch DiscogsRelease (cached 7 days in `~/.discogstool/discogs.db`)
-3. EBU R128 loudnorm (2-pass ffmpeg, I=−14 LUFS, TP=−1 dBTP, LRA=11)
+3. Peak normalisation: `normalize -q -T 1.5 --peak` scales the track so its loudest sample is at full scale (skipped if the change is under 1.5 dB)
 4. Convert → 44.1 kHz / 16-bit AIFF or ALAC; embed artwork + tags; rename
 
 Output filename: `{ARTIST} - {TITLE} {TRACK_NUM} [{LABEL}].{ext}`
+
+**Peak normalisation is the only mode.** From 8a627c4 (2026-01-01) to 2026-12-10 the default was two-pass EBU R128 loudnorm (−14 LUFS, −1 dBTP), with peak mode behind `--legacy-normalize`. It didn't work in practice and was reverted, flag included. It had also been broken since 7f7413c: that commit fell back to peak mode whenever loudnorm's first pass reported `normalization_type: dynamic`, which the first pass always does, so every track went to `normalize` anyway. `TestProcessWavFile` pins that no ffmpeg audio filter runs. `normalize` is therefore a required dependency.
+
+Two `normalize` 0.7.7 traps:
+
+- It **exits 0 when it can't read a file**, printing "this is not a PCM WAV file". `normalize_peak()` therefore treats any output under `-q` (which prints only errors) as a failure. Before that, a failed track was encoded un-normalised without a word.
+- It **can't read WAVE_FORMAT_EXTENSIBLE** headers, which `flac -d` writes for 24-bit audio and ffmpeg's WAV muxer for 24-bit or > 48 kHz. So `decode_flac()` has ffmpeg emit raw PCM and writes the header with `wave`, which is always plain PCM, as `wavfile.write` is for split Reaper sides. Pre-split FLACs above 16-bit/48 kHz had never been normalised before this.
 
 ### Beatport BPM lookup
 
@@ -329,7 +336,8 @@ python3 beatport.py --clear-match 12345678      # remove cached result
 
 `Brewfile` lists them; `brew bundle` installs them, `brew bundle check` reports what's missing. Keep it, README's table and this list in step (`tests/test_brewfile.py` checks the first two).
 
-- `ffmpeg` — FLAC decoding, audio encoding, loudnorm filter. It decodes pre-split `.flac` tracks in place of the `flac` binary, so the app bundle ships one audio tool. `decode_flac()` writes the intermediate WAV at the FLAC's own depth (ffmpeg's WAV default is 16-bit, which would truncate a 24-bit rip); `TestDecodeFlac` holds it byte-identical to `flac -d`, so it skips where `flac` isn't installed; the Brewfile keeps `flac` as an optional, tests-only line.
+- `ffmpeg` — FLAC decoding, audio encoding. It decodes pre-split `.flac` tracks in place of the `flac` binary, so the app bundle doesn't carry one. `decode_flac()` writes the intermediate WAV at the FLAC's own depth (ffmpeg's WAV default is 16-bit, which would truncate a 24-bit rip) and with a plain PCM header (see Peak normalisation above); `TestDecodeFlac` holds it byte-identical to `flac -d`, so it skips where `flac` isn't installed; the Brewfile keeps `flac` as an optional, tests-only line.
+- `normalize` — peak normalisation (`normalize-audio` on Ubuntu)
 - `fribidi` — lets Pillow shape complex scripts (see Font fallback)
 - `node` — runs `tests/js/popup_harness.js`; npm installs `web-ext` for `sign_extension.sh`
 - Brother QL driver — `pip install brother-ql-inventree` (for physical printing)

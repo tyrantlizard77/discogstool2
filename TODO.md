@@ -7,6 +7,26 @@ and show the same test passing. Prefer real cached data (`tests/conftest.py`
 
 ## Bugs
 
+- [x] **`normalize` failures passed silently.** `normalize` 0.7.7 exits 0 even
+  when it can't read a file ("this is not a PCM WAV file"), so `dt_process` encoded
+  the track un-normalised and reported nothing. Found 2026-12-10. `normalize_peak`
+  now fails on any error output. Tests were red first
+  (`TestNormalizePeakReal.test_unreadable_file_raises`).
+- [x] **Pre-split FLAC tracks above 16-bit or 48 kHz were never normalised.** Their
+  intermediate WAV has a WAVE_FORMAT_EXTENSIBLE header (`flac -d` writes one for
+  24-bit; ffmpeg for 24-bit or > 48 kHz), which `normalize` 0.7.7 can't read; see the
+  item above. Reaper sides are unaffected: `wavfile.write` always writes plain PCM.
+  Found 2026-12-10. `decode_flac` now writes the header itself. Tests were red
+  first (`TestDecodeFlac.test_plain_pcm_header`,
+  `test_decoded_flac_is_peak_normalised`).
+- [x] **Every `dt_process` track took the peak-normalisation fallback.**
+  `normalize_loudnorm` fell back to the external `normalize` tool whenever loudnorm's
+  first pass reported `normalization_type: dynamic`, which the first pass always
+  does (linear mode needs the `measured_*` values only pass 2 is given). So since
+  7f7413c (2026-03-12) every track was peak-normalised, and failed outright where
+  `normalize` wasn't installed (README called it optional). Found 2026-12-10, and
+  moot the same day: loudnorm was reverted, and peak normalisation is now the only
+  mode, with `normalize` a required dependency.
 - [x] **`dt_find` voice input could never transcribe.** It called
   `recognize_apple()`, which SpeechRecognition doesn't have. Found 2026-12-10, and
   moot the same day: dt_find, voice input and all Anthropic use were removed as

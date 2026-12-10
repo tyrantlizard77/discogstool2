@@ -10,7 +10,7 @@ discogstool2 helps you process audio recordings from vinyl records and automatic
 
 - **Automatic Metadata Tagging**: Fetches release and track information from Discogs API
 - **Multi-track WAV Splitting**: Automatically splits single WAV files into individual tracks using regions
-- **Audio Processing**: EBU R128 loudness normalization (immune to vinyl pops) and converts to AIFF format
+- **Audio Processing**: Peak normalization, and conversion to ALAC or AIFF
 - **Collection Management**: Compare your local files against your Discogs collection
 - **Cover Art**: Automatically downloads and embeds album artwork
 - **Format Support**: Handles WAV, FLAC, MP3, M4A, AAC, and AIFF files
@@ -29,11 +29,11 @@ brew bundle
 
 | Tool | Used by | Ubuntu |
 |------|---------|--------|
-| **ffmpeg** | `dt_process`: FLAC decoding, loudness normalisation, AIFF/ALAC encoding | `apt install ffmpeg` |
+| **ffmpeg** | `dt_process`: FLAC decoding, AIFF/ALAC encoding | `apt install ffmpeg` |
 | **fribidi** | `dt_label`: shaping Devanagari, Arabic and Hebrew titles (see below) | `apt install libfribidi0` |
 | **node** | the extension tests; `sign_extension.sh` (npm, for `web-ext`) | `apt install nodejs npm` |
 | **flac** (optional) | tests only: checks `dt_process`'s FLAC decoding against `flac -d` | `apt install flac` |
-| **normalize** (optional) | `dt_process --legacy-normalize` only | `apt install normalize-audio` |
+| **normalize** | `dt_process`: peak normalisation | `apt install normalize-audio` |
 
 **Why fribidi.** Pillow lays out complex scripts (Devanagari's reordered vowel signs, Arabic's joined letters, right-to-left Hebrew) only through Raqm, which it ships but which loads FriBiDi at run time. Without it those titles print with the right letters in the wrong order, and `dt_label` warns on stderr. A Homebrew Python finds Homebrew's FriBiDi by itself. The macOS system Python (3.9) doesn't search `/opt/homebrew/lib`, so with it, export this in your shell profile (`install_server.sh` sets it for dt_server):
 
@@ -180,7 +180,6 @@ Example:
 - `-o, --outdir` (required): Output directory for processed files
 - `-v, --verbose`: Enable debug messages
 - `-j, --jobs N`: Number of parallel normalization jobs (default: CPU count)
-- `--legacy-normalize`: Use legacy peak normalization instead of EBU R128 (see Normalization below)
 
 #### Examples
 
@@ -209,23 +208,16 @@ Split and process a multi-track WAV file:
 
 2. **For all audio files**:
    - Fetches metadata from Discogs (artist, album, track title, year, genre, label, etc.)
-   - For WAV/FLAC: Normalizes audio using EBU R128 loudnorm, converts to 44.1kHz/16-bit AIFF
+   - For WAV/FLAC: Peak-normalizes (see Normalization below), converts to 44.1kHz/16-bit ALAC or AIFF
    - For MP3: Copies and tags without re-encoding
    - Embeds cover artwork
    - Renames files to: `{ARTIST} - {TITLE} {TRACK_NUM} [{LABEL}].{ext}`
 
 ### Normalization
 
-By default, dt_process uses **EBU R128 loudness normalization** (via ffmpeg's loudnorm filter), which is ideal for vinyl digitization:
+dt_process peak-normalizes each WAV/FLAC track with `normalize` (`normalize-audio` on Ubuntu) in `--peak` mode: the whole track is scaled by one constant so that its loudest sample reaches full scale. Nothing is compressed or limited. A track that would change by less than 1.5 dB is left alone.
 
-- **Target**: -14 LUFS integrated loudness (standard for electronic/DJ music)
-- **True Peak Limit**: -1 dBTP (prevents digital clipping)
-- **Two-pass processing**: Analyzes first, then applies precise normalization
-- **Linear mode**: No dynamic compression, only gain adjustment + peak limiting
-
-**Why this matters for vinyl**: Traditional peak normalization can be fooled by vinyl pops/clicks. A single loud pop becomes the "peak", preventing the actual music from being normalized properly. EBU R128 measures integrated loudness over time, so short transients (pops) don't affect the calculation. The true peak limiter catches any pops that would clip, while the music passes through with only gain adjustment.
-
-**Legacy mode**: Use `--legacy-normalize` to use the old peak-based normalization (requires normalize-audio/normalize utility). This normalizes to -1.5dB peak, which may result in quieter tracks if vinyl pops are present.
+From January to December 2026 dt_process used two-pass EBU R128 loudness normalization (ffmpeg's loudnorm, −14 LUFS) instead. It didn't work in practice and was reverted, along with the `--legacy-normalize` flag that selected peak mode.
 
 ### Managing Your Collection (dt_collection)
 
@@ -324,9 +316,7 @@ The tool handles various track position formats:
 ## Troubleshooting
 
 **"missing normalize utility"**
-- This only occurs when using `--legacy-normalize`
-- Install normalize-audio (Ubuntu) or normalize (macOS)
-- Or remove the `--legacy-normalize` flag to use the default EBU R128 normalization (recommended)
+- Install normalize (macOS: `brew install normalize`, or `brew bundle`) or normalize-audio (Ubuntu)
 
 **"Release XXXXX not found"**
 - Verify the release ID exists on Discogs

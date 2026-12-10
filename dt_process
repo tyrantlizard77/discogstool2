@@ -2,9 +2,9 @@
 """dt_process — Audio processing pipeline for digitised vinyl records.
 
 Takes WAV files exported from Reaper (with region markers at track boundaries)
-or pre-split FLAC/WAV files, fetches metadata from Discogs, normalises loudness
-to EBU R128 (−14 LUFS), converts to AIFF or ALAC, embeds cover art and ID3/MP4
-tags, and renames the output files.
+or pre-split FLAC/WAV files, fetches metadata from Discogs, peak-normalises,
+converts to AIFF or ALAC, embeds cover art and ID3/MP4 tags, and renames the
+output files.
 
 Input filename conventions
 --------------------------
@@ -20,8 +20,7 @@ Pipeline (per track, parallelised via multiprocessing.Pool)
 -----------------------------------------------------------
   1. Split WAV at region markers (see split_wav_file / get_wav_regions)
   2. Fetch DiscogsRelease (7-day SQLite cache in ~/.discogstool/discogs.db)
-  3. EBU R128 loudnorm: 2-pass ffmpeg, I=−14 LUFS, TP=−1 dBTP, LRA=11
-     Falls back to peak normalization if loudnorm would apply dynamic compression.
+  3. Peak normalisation with normalize(-audio) --peak
   4. Convert to 44.1 kHz / 16-bit AIFF or ALAC (.m4a with -movflags +faststart)
   5. Embed cover art + tags; rename to "{ARTIST} - {TITLE} {POS} [{LABEL}].{ext}"
 
@@ -55,10 +54,10 @@ import re
 import sys
 import os
 import time
-import json
 import libtags
 import mutagen.flac
 import tempfile
+import wave
 import shutil
 import subprocess
 import wavfile
@@ -85,7 +84,6 @@ class ConversionException(Exception):
 # Worker process configuration (set by pool initializer for spawn context)
 worker_config = {
     'verbose': False,
-    'legacy_normalize': False,
     'outdir': None,
     'tmpdir': None,
     'format': 'alac'
@@ -135,101 +133,11 @@ def process_file(path, outdir, track):
     dest = af.rename_file(outdir, worker_config['verbose'], False, True, False)
     debug("Renamed %s -> %s:" % (path, dest))
 
-# Two-pass EBU R128 loudness normalization using ffmpeg.
-# Pass 1 measures the file; pass 2 applies a single constant gain (linear=true)
-# so the waveform shape is never altered.  Returns path to normalized file (tmpout).
-def normalize_loudnorm(path, tmpout):
-    debug("Analyzing loudness (pass 1)...")
-
-    # Pass 1: Run loudnorm in measurement-only mode.
-    # "-f null -" discards all output; loudnorm writes JSON stats to stderr.
-    # "print_format=json" requests machine-readable output instead of the
-    # default human-readable table.
-    result = subprocess.run([
-        "ffmpeg", "-hide_banner", "-i", path,
-        "-af", "loudnorm=I=-14:TP=-1:LRA=11:print_format=json",
-        "-f", "null", "-"
-    ], capture_output=True, text=True)
-
-    if result.returncode != 0:
-        raise ConversionException(f"ffmpeg loudnorm pass 1 failed (exit {result.returncode})")
-
-    # Parse the JSON stats from stderr.  ffmpeg may emit other "{...}" blocks
-    # earlier in the output (e.g. from stream metadata or other filters), so
-    # we anchor on the "[Parsed_loudnorm" marker to find the right one.
-    output = result.stderr
-    marker = output.find('[Parsed_loudnorm')
-    if marker == -1:
-        raise ConversionException("loudnorm stats not found in ffmpeg output")
-    json_start = output.find('{', marker)
-    json_end   = output.find('}', json_start) + 1
-    if json_start == -1 or json_end == 0:
-        raise ConversionException("Failed to parse loudnorm analysis output")
-
-    try:
-        stats = json.loads(output[json_start:json_end])
-    except json.JSONDecodeError as e:
-        debug("loudnorm output:", output)
-        raise ConversionException(f"Failed to parse loudnorm JSON: {e}")
-
-    if stats.get('normalization_type') == 'dynamic':
-        # loudnorm reports "dynamic" when applying the required gain to reach
-        # I=−14 LUFS would push the true peak above −1 dBTP.  In that case
-        # ffmpeg would apply dynamic compression to stay within the true-peak
-        # ceiling, which alters transients and the audio character.
-        #
-        # We refuse dynamic compression and instead fall back to simple peak
-        # normalization (normalize-audio / normalize), which applies a single
-        # constant scale factor (no reshaping) to bring the peak to 0 dBFS.
-        print(f"WARNING: loudnorm linear mode would clip for {path}; "
-              "falling back to peak normalization to preserve audio dynamics")
-        fmt = FORMAT_CONFIG[worker_config['format']]
-        normalize_legacy(path)   # modifies path in-place; path is always a temp file here
-        debug(f"Converting peak-normalized file to 44.1/16 {worker_config['format'].upper()}...")
-        cmd = [
-            "ffmpeg", "-hide_banner", "-loglevel", "panic",
-            "-y", "-i", path,
-            "-acodec", fmt['codec'], "-sample_fmt", fmt['sample_fmt'], "-ar", "44100",
-        ] + fmt['extra_flags'] + [tmpout]
-        retval = subprocess.call(cmd)
-        if retval:
-            raise ConversionException("Peak normalization encoding failed")
-        return
-
-    debug("Loudness stats:", stats)
-
-    # Pass 2: Re-run ffmpeg with the measured values fed back as "measured_*"
-    # parameters and "linear=true".  This tells loudnorm to apply a single
-    # constant gain instead of dynamic compression — the waveform shape is
-    # preserved exactly, only the overall level changes.
-    fmt = FORMAT_CONFIG[worker_config['format']]
-    debug(f"Normalizing and converting to 44.1/16 {worker_config['format'].upper()} (pass 2)...")
-
-    loudnorm_filter = (
-        f"loudnorm=I=-14:TP=-1:LRA=11:"
-        f"measured_I={stats['input_i']}:"
-        f"measured_TP={stats['input_tp']}:"
-        f"measured_LRA={stats['input_lra']}:"
-        f"measured_thresh={stats['input_thresh']}:"
-        f"offset={stats['target_offset']}:"
-        f"linear=true"
-    )
-
-    cmd = [
-        "ffmpeg", "-hide_banner", "-loglevel", "panic",
-        "-y", "-i", path,
-        "-af", loudnorm_filter,
-        "-acodec", fmt['codec'], "-sample_fmt", fmt['sample_fmt'], "-ar", "44100",
-    ] + fmt['extra_flags'] + [tmpout]
-
-    retval = subprocess.call(cmd)
-
-    if retval:
-        raise ConversionException("Loudnorm normalization failed")
-
-# Legacy peak normalization using normalize-audio
-def normalize_legacy(path):
-    debug("Normalizing (legacy peak mode)...")
+# Peak normalisation using normalize-audio, in place.  dt_process used
+# two-pass EBU R128 loudnorm from 8a627c4 (2026-01-01) until it was reverted
+# on 2026-12-10: it didn't work in practice.
+def normalize_peak(path):
+    debug("Normalizing...")
     norm_exe = "normalize-audio"
     # Ubuntu calls it normalize-audio, but homebrew normalize. Same program.
     if shutil.which(norm_exe) is None:
@@ -237,9 +145,14 @@ def normalize_legacy(path):
         if shutil.which(norm_exe) is None:
             raise ConversionException("missing normalize utility")
 
-    retval = subprocess.call([norm_exe, "-q", "-T", "1.5", "--peak", path])
-    if retval:
-        raise ConversionException("Normalization failed")
+    # normalize 0.7.7 exits 0 even when it can't read the file ("this is not
+    # a PCM WAV file"), which left the track un-normalised without a word.
+    # Under -q it prints only errors, so any output at all is a failure.
+    result = subprocess.run([norm_exe, "-q", "-T", "1.5", "--peak", path],
+                            capture_output=True, text=True)
+    errors = (result.stderr + result.stdout).strip()
+    if result.returncode or errors:
+        raise ConversionException(f"Normalization failed: {errors or 'exit %d' % result.returncode}")
 
 # if copy, don't do anything the modifies in place
 # if not copy, delete path when we are done
@@ -250,20 +163,16 @@ def process_wav_file(path, outdir, track, copy):
     if copy:
         path = copy_to_tmp(path)
 
-    if worker_config['legacy_normalize']:
-        normalize_legacy(path)
-        debug(f"Converting to 44.1/16 {worker_config['format'].upper()}...")
-        cmd = [
-            "ffmpeg", "-hide_banner", "-loglevel", "panic",
-            "-y", "-i", path,
-            "-acodec", fmt['codec'], "-sample_fmt", fmt['sample_fmt'], "-ar", "44100",
-        ] + fmt['extra_flags'] + [tmpout]
-        retval = subprocess.call(cmd)
-        if retval:
-            raise ConversionException("Encoding failed")
-    else:
-        # EBU R128 loudnorm (default) - normalizes and converts in one step
-        normalize_loudnorm(path, tmpout)
+    normalize_peak(path)
+    debug(f"Converting to 44.1/16 {worker_config['format'].upper()}...")
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "panic",
+        "-y", "-i", path,
+        "-acodec", fmt['codec'], "-sample_fmt", fmt['sample_fmt'], "-ar", "44100",
+    ] + fmt['extra_flags'] + [tmpout]
+    retval = subprocess.call(cmd)
+    if retval:
+        raise ConversionException("Encoding failed")
 
     process_file(tmpout, outdir, track)
 
@@ -279,20 +188,35 @@ def _flac_wav_codec(bits):
 def decode_flac(path):
     """Decode a FLAC file to a temporary WAV, sample for sample.
 
-    ffmpeg rather than the flac binary, so the app bundle needs one audio
-    tool.  The samples match `flac -d` exactly (pinned by TestDecodeFlac)."""
+    ffmpeg rather than the flac binary, which the app bundle then needn't
+    carry.  The samples match `flac -d` exactly (pinned by TestDecodeFlac).
+
+    ffmpeg emits raw PCM and the `wave` module writes the header, because
+    both ffmpeg's WAV muxer and flac write WAVE_FORMAT_EXTENSIBLE for 24-bit
+    or > 48 kHz audio, and normalize 0.7.7 can't read that.  `wave` always
+    writes a plain PCM header, as wavfile.write does for split Reaper sides."""
     try:
-        bits = mutagen.flac.FLAC(path).info.bits_per_sample
+        info = mutagen.flac.FLAC(path).info
     except Exception as e:
         raise ConversionException(f"FLAC decoding failed: {e}") from e
-    codec = _flac_wav_codec(bits)
+    codec = _flac_wav_codec(info.bits_per_sample)    # pcm_s16le, pcm_s24le...
+    width = int(codec[5:7]) // 8
     tmpwav = new_tmp(".wav")
     debug("Converting to intermediate .wav...")
-    retval = subprocess.call([
+    proc = subprocess.Popen([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
-        "-y", "-i", path, "-map", "0:a:0", "-map_metadata", "-1",
-        "-c:a", codec, "-bitexact", tmpwav,
-    ])
+        "-i", path, "-map", "0:a:0", "-c:a", codec, "-f", codec[4:], "-",
+    ], stdout=subprocess.PIPE)
+    try:
+        with wave.open(tmpwav, "wb") as out:
+            out.setnchannels(info.channels)
+            out.setsampwidth(width)
+            out.setframerate(info.sample_rate)
+            for chunk in iter(lambda: proc.stdout.read(1 << 20), b""):
+                out.writeframes(chunk)
+    finally:
+        proc.stdout.close()
+        retval = proc.wait()
     if retval:
         raise ConversionException("FLAC decoding failed")
     return tmpwav
@@ -523,8 +447,6 @@ parser.add_argument("-v", "--verbose", action="store_true",
 parser.add_argument("-j", "--jobs", type=int,
                     default=multiprocessing.cpu_count(),
                     help="Number of parallel jobs for normalization (default: CPU count)")
-parser.add_argument("--legacy-normalize", action="store_true",
-                    help="Use legacy peak normalization instead of EBU R128 loudnorm")
 parser.add_argument("-f", "--format", choices=["aiff", "alac"], default="alac",
                     help="Output format (default: alac)")
 
@@ -542,7 +464,6 @@ def main():
     # Initialize worker config for main process and workers
     worker_config.update({
         'verbose': args.verbose,
-        'legacy_normalize': args.legacy_normalize,
         'outdir': args.outdir,
         'tmpdir': tmpdir,
         'format': args.format

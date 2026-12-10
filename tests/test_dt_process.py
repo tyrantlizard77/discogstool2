@@ -10,9 +10,14 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
-import json
 import os
+import random
+import re
+import shutil
+import struct
+import subprocess
 import sys
+import wave
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -32,7 +37,6 @@ _loader.exec_module(dt_process)
 get_possible_positions        = dt_process.get_possible_positions
 get_wav_regions               = dt_process.get_wav_regions
 get_wav_regions_from_markers  = dt_process.get_wav_regions_from_markers
-normalize_loudnorm            = dt_process.normalize_loudnorm
 ConversionException           = dt_process.ConversionException
 
 
@@ -187,87 +191,165 @@ class TestGetWavRegionsFromMarkers:
         assert regions[0] == (start, start + length)
 
 
-# ─── normalize_loudnorm ───────────────────────────────────────────────────────
+# ─── peak normalisation ───────────────────────────────────────────────────────
+#
+# Every WAV/FLAC track is peak-normalised with normalize(-audio), then encoded
+# by ffmpeg.  This is what dt_process did before 8a627c4 (2026-01-01) made
+# two-pass EBU R128 loudnorm the default; that change was reverted on
+# 2026-12-10 because it didn't work in practice.
 
-class TestNormalizeLoudnorm:
-    """Tests for the two-pass EBU R128 normalize_loudnorm() function.
+def _ran(returncode: int = 0, stderr: str = "") -> MagicMock:
+    result = MagicMock()
+    result.returncode, result.stdout, result.stderr = returncode, "", stderr
+    return result
 
-    All subprocess calls are mocked so no real ffmpeg is required.
-    """
 
-    def _pass1_result(self, normalization_type: str = "linear") -> MagicMock:
-        """Return a fake subprocess.run result for loudnorm pass 1."""
-        stats = {
-            "input_i":            "-20.00",
-            "input_tp":           "-10.00",
-            "input_lra":          "5.00",
-            "input_thresh":       "-30.00",
-            "output_i":           "-14.00",
-            "output_tp":          "-1.00",
-            "output_lra":         "5.00",
-            "output_thresh":      "-24.00",
-            "normalization_type": normalization_type,
-            "target_offset":      "-0.50",
-        }
-        result = MagicMock()
-        result.returncode = 0
-        result.stderr = f"[Parsed_loudnorm_0 @ 0x0]\n{json.dumps(stats)}\n"
-        return result
+class TestNormalizePeak:
+    def test_runs_normalize_in_peak_mode(self):
+        with patch("shutil.which", side_effect=lambda exe: "/usr/bin/" + exe), \
+             patch("subprocess.run", return_value=_ran()) as run:
+            dt_process.normalize_peak("/tmp/in.wav")
+        assert run.call_args[0][0] == \
+            ["normalize-audio", "-q", "-T", "1.5", "--peak", "/tmp/in.wav"]
 
-    def test_two_pass_happy_path(self):
-        """Pass 1 returns linear stats; pass 2 ffmpeg is called with linear=true."""
-        with patch("subprocess.run", return_value=self._pass1_result("linear")), \
-             patch("subprocess.call", return_value=0) as mock_call:
-            normalize_loudnorm("/tmp/input.wav", "/tmp/output.aiff")
+    def test_homebrew_name(self):
+        """Homebrew calls the same program `normalize`."""
+        with patch("shutil.which",
+                   side_effect=lambda exe: "/opt/homebrew/bin/normalize"
+                   if exe == "normalize" else None), \
+             patch("subprocess.run", return_value=_ran()) as run:
+            dt_process.normalize_peak("/tmp/in.wav")
+        assert run.call_args[0][0][0] == "normalize"
 
-        # Verify pass 2 included linear=true in the loudnorm filter argument
-        call_args = mock_call.call_args[0][0]
-        assert any("linear=true" in arg for arg in call_args)
+    def test_missing_utility_raises(self):
+        with patch("shutil.which", return_value=None):
+            with pytest.raises(ConversionException, match="missing normalize utility"):
+                dt_process.normalize_peak("/tmp/in.wav")
 
-    def test_dynamic_fallback_to_peak(self):
-        """When normalization_type=dynamic, normalize_legacy is called instead."""
-        dt_process.worker_config["format"] = "alac"  # ensure FORMAT_CONFIG lookup succeeds
-        with patch("subprocess.run", return_value=self._pass1_result("dynamic")), \
-             patch.object(dt_process, "normalize_legacy") as mock_legacy, \
-             patch("subprocess.call", return_value=0):
-            normalize_loudnorm("/tmp/input.wav", "/tmp/output.aiff")
+    def test_failure_raises(self):
+        with patch("shutil.which", side_effect=lambda exe: "/usr/bin/" + exe), \
+             patch("subprocess.run", return_value=_ran(returncode=1)):
+            with pytest.raises(ConversionException, match="Normalization failed"):
+                dt_process.normalize_peak("/tmp/in.wav")
 
-        mock_legacy.assert_called_once_with("/tmp/input.wav")
+    def test_error_output_with_exit_0_raises(self):
+        with patch("shutil.which", side_effect=lambda exe: "/usr/bin/" + exe), \
+             patch("subprocess.run", return_value=_ran(
+                 stderr="normalize: this is not a PCM WAV file\n")):
+            with pytest.raises(ConversionException, match="not a PCM WAV file"):
+                dt_process.normalize_peak("/tmp/in.wav")
 
-    def test_pass2_failure_raises(self):
-        """Non-zero returncode from pass 2 (encoding) raises ConversionException."""
-        dt_process.worker_config["format"] = "alac"
-        with patch("subprocess.run", return_value=self._pass1_result("linear")), \
-             patch("subprocess.call", return_value=1):
-            with pytest.raises(ConversionException, match="Loudnorm normalization failed"):
-                normalize_loudnorm("/tmp/input.wav", "/tmp/output.aiff")
 
-    def test_pass1_failure_raises(self):
-        """Non-zero returncode from pass 1 raises ConversionException."""
-        result = MagicMock()
-        result.returncode = 1
-        result.stderr = ""
-        with patch("subprocess.run", return_value=result):
-            with pytest.raises(ConversionException, match="pass 1 failed"):
-                normalize_loudnorm("/tmp/input.wav", "/tmp/output.aiff")
+def _tone_wav(path: str, amplitude: float, bits: int = 16, rate: int = 44100,
+              seconds: float = 2.0) -> None:
+    """A plain-PCM stereo 440 Hz tone at `amplitude` of full scale."""
+    import math
+    width = bits // 8
+    peak = (1 << (bits - 1)) - 1
+    frames = bytearray()
+    for i in range(int(rate * seconds)):
+        v = int(amplitude * peak * math.sin(2 * math.pi * 440 * i / rate))
+        b = v.to_bytes(width, "little", signed=True)
+        frames += b + b
+    with wave.open(path, "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(width)
+        w.setframerate(rate)
+        w.writeframes(bytes(frames))
 
-    def test_no_loudnorm_marker_raises(self):
-        """Missing [Parsed_loudnorm marker in pass 1 output raises ConversionException."""
-        result = MagicMock()
-        result.returncode = 0
-        result.stderr = "Some output without the marker\n{}\n"
-        with patch("subprocess.run", return_value=result):
-            with pytest.raises(ConversionException, match="loudnorm stats not found"):
-                normalize_loudnorm("/tmp/input.wav", "/tmp/output.aiff")
 
-    def test_malformed_json_raises(self):
-        """[Parsed_loudnorm present but broken JSON raises ConversionException."""
-        result = MagicMock()
-        result.returncode = 0
-        result.stderr = "[Parsed_loudnorm_0 @ 0x0]\n{not valid json\n"
-        with patch("subprocess.run", return_value=result):
-            with pytest.raises(ConversionException, match="Failed to parse loudnorm"):
-                normalize_loudnorm("/tmp/input.wav", "/tmp/output.aiff")
+def _max_volume_db(path: str) -> float:
+    out = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-i", path,
+                          "-af", "volumedetect", "-f", "null", "-"],
+                         capture_output=True, text=True, check=True).stderr
+    return float(re.search(r"max_volume: (-?[\d.]+) dB", out).group(1))
+
+
+_have_normalize = bool(shutil.which("normalize") or shutil.which("normalize-audio"))
+
+
+@pytest.mark.skipif(not (_have_normalize and shutil.which("ffmpeg")),
+                    reason="needs normalize and ffmpeg")
+class TestNormalizePeakReal:
+    @pytest.fixture(autouse=True)
+    def _config(self, tmp_path):
+        dt_process.worker_config = {"tmpdir": str(tmp_path), "verbose": False}
+        self.tmp = tmp_path
+
+    def test_brings_peak_to_full_scale(self):
+        wav = str(self.tmp / "quiet.wav")
+        _tone_wav(wav, 0.1)                       # −20 dBFS
+        dt_process.normalize_peak(wav)
+        assert _max_volume_db(wav) > -0.5
+
+    def test_unreadable_file_raises(self):
+        """normalize exits 0 when it can't read a file; that must not pass
+        as success, or the track is encoded un-normalised without a word."""
+        src = str(self.tmp / "src.wav")
+        _tone_wav(src, 0.1, bits=24)
+        ext = str(self.tmp / "extensible.wav")   # ffmpeg: 24-bit → 0xFFFE header
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                        "-i", src, "-c:a", "pcm_s24le", ext], check=True)
+        assert struct.unpack("<H", _riff_chunks(ext)[b"fmt "][:2])[0] == 0xFFFE
+        with pytest.raises(ConversionException, match="Normalization failed"):
+            dt_process.normalize_peak(ext)
+
+
+class TestProcessWavFile:
+    @pytest.fixture(autouse=True)
+    def _config(self, tmp_path):
+        dt_process.worker_config = {"tmpdir": str(tmp_path), "verbose": False,
+                                    "format": "alac"}
+
+    @pytest.mark.parametrize("fmt,codec", [("alac", "alac"), ("aiff", "pcm_s16be")])
+    def test_peak_normalises_then_encodes(self, fmt, codec):
+        dt_process.worker_config["format"] = fmt
+        order = []
+        with patch.object(dt_process, "normalize_peak",
+                          side_effect=lambda p: order.append(("peak", p))), \
+             patch("subprocess.call",
+                   side_effect=lambda cmd: order.append(("ffmpeg", cmd)) or 0), \
+             patch.object(dt_process, "process_file"):
+            dt_process.process_wav_file("/tmp/track.wav", "/out", None, False)
+
+        assert [step for step, _ in order] == ["peak", "ffmpeg"]
+        assert order[0][1] == "/tmp/track.wav"
+        cmd = order[1][1]
+        assert cmd[0] == "ffmpeg"
+        assert cmd[cmd.index("-acodec") + 1] == codec
+        assert cmd[cmd.index("-ar") + 1] == "44100"
+
+    def test_never_uses_loudnorm(self):
+        cmds = []
+        with patch.object(dt_process, "normalize_peak"), \
+             patch("subprocess.call", side_effect=lambda cmd: cmds.append(cmd) or 0), \
+             patch("subprocess.run") as run, \
+             patch.object(dt_process, "process_file"):
+            dt_process.process_wav_file("/tmp/track.wav", "/out", None, False)
+        run.assert_not_called()
+        # No audio filter at all: the level change is normalize's alone.
+        assert not any("-af" in cmd or "-filter:a" in cmd for cmd in cmds)
+        assert not hasattr(dt_process, "normalize_loudnorm")
+
+    def test_copy_normalises_a_copy_not_the_original(self):
+        with patch.object(dt_process, "copy_to_tmp", return_value="/tmp/copy.wav"), \
+             patch.object(dt_process, "normalize_peak") as peak, \
+             patch("subprocess.call", return_value=0), \
+             patch.object(dt_process, "process_file"):
+            dt_process.process_wav_file("/music/orig.wav", "/out", None, True)
+        peak.assert_called_once_with("/tmp/copy.wav")
+
+    def test_encoding_failure_raises(self):
+        with patch.object(dt_process, "normalize_peak"), \
+             patch("subprocess.call", return_value=1), \
+             patch.object(dt_process, "process_file"):
+            with pytest.raises(ConversionException, match="Encoding failed"):
+                dt_process.process_wav_file("/tmp/track.wav", "/out", None, False)
+
+    def test_no_legacy_normalize_flag(self):
+        """Peak is the only mode, so the switch back to it went too."""
+        with pytest.raises(SystemExit):
+            dt_process.parser.parse_args(["-o", "/out", "--legacy-normalize", "x.wav"])
 
 
 # ─── split_wav_file: the fallback cascade ─────────────────────────────────────
@@ -413,11 +495,6 @@ class TestSplitFallbackCascade:
 # same samples flac produced: a 24-bit rip silently written as 16-bit (ffmpeg's
 # WAV default) would lose the extra resolution before loudnorm ever saw it.
 
-import random
-import shutil
-import struct
-import subprocess
-import wave
 
 
 def _riff_chunks(path: str) -> dict[bytes, bytes]:
@@ -492,9 +569,34 @@ class TestDecodeFlac:
         assert _pcm_format(decoded) == _pcm_format(reference) == (channels, rate, bits)
         assert _riff_chunks(decoded)[b"data"] == _riff_chunks(reference)[b"data"]
 
+    @pytest.mark.parametrize("bits,channels,rate", [
+        (16, 2, 44100), (24, 2, 44100), (16, 2, 96000), (24, 2, 96000), (16, 1, 48000),
+    ])
+    def test_plain_pcm_header(self, bits, channels, rate):
+        """Format tag 1, not WAVE_FORMAT_EXTENSIBLE (0xFFFE), which flac and
+        ffmpeg write for 24-bit or > 48 kHz and normalize 0.7.7 can't read."""
+        fmt = _riff_chunks(dt_process.decode_flac(self._flac(bits, channels, rate)))[b"fmt "]
+        assert struct.unpack("<H", fmt[:2])[0] == 1
+
+    @pytest.mark.skipif(not (shutil.which("normalize") or shutil.which("normalize-audio")),
+                        reason="needs normalize")
+    @pytest.mark.parametrize("bits,rate", [(16, 44100), (24, 96000)])
+    def test_decoded_flac_is_peak_normalised(self, bits, rate):
+        """End to end: the WAV decode_flac writes is one normalize can read."""
+        wav = dt_process.decode_flac(self._quiet_flac(bits, rate))
+        dt_process.normalize_peak(wav)
+        assert _max_volume_db(wav) > -0.5
+
+    def _quiet_flac(self, bits: int, rate: int) -> str:
+        src = str(self.tmp / f"quiet_{bits}_{rate}.wav")
+        _tone_wav(src, 0.1, bits=bits, rate=rate)
+        out = src[:-4] + ".flac"
+        subprocess.run(["flac", "--silent", "-f", "-o", out, src], check=True)
+        return out
+
     def test_does_not_call_the_flac_binary(self):
         flac = self._flac(16, 2, 44100)
-        real_call, real_run = subprocess.call, subprocess.run
+        real = {name: getattr(subprocess, name) for name in ("call", "run", "Popen")}
         seen = []
 
         def spy(fn):
@@ -503,8 +605,9 @@ class TestDecodeFlac:
                 return fn(cmd, *a, **kw)
             return wrapper
 
-        with patch("subprocess.call", spy(real_call)), \
-             patch("subprocess.run", spy(real_run)):
+        with patch("subprocess.call", spy(real["call"])), \
+             patch("subprocess.run", spy(real["run"])), \
+             patch("subprocess.Popen", spy(real["Popen"])):
             dt_process.decode_flac(flac)
         assert seen and "flac" not in seen
 
