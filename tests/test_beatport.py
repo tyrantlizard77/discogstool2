@@ -1716,76 +1716,99 @@ class TestVerifyBpmsTempoCNN:
 
 
 @pytest.mark.tempocnn_loader
-class TestTempoCNNModel:
-    """Fetching and verifying the model, with requests mocked."""
+def _synthetic_beat(bpm: float = 125.0, seconds: float = 40.0, sr: int = 11025):
+    """A kick on every beat and a hat on every off-beat, at TempoCNN's 11025 Hz.
 
-    PAYLOAD = b"not really a protobuf"
+    Deterministic (no RNG), so figures recorded from it stay valid.
+    """
+    import numpy as np
+    t = np.arange(int(seconds * sr)) / sr
+    beat = 60.0 / bpm
+    phase = np.mod(t, beat)
+    off = np.mod(t + beat / 2, beat)
+    kick = np.sin(2 * np.pi * 55 * phase) * np.exp(-phase * 30)
+    hat = np.sin(2 * np.pi * 3000 * off) * np.exp(-off * 120) * 0.3
+    return (0.6 * kick + hat).astype(np.float32)
 
-    @pytest.fixture(autouse=True)
-    def _pin(self, monkeypatch, tmp_path):
-        monkeypatch.setattr("beatport.TEMPOCNN_MODEL_SHA256",
-                            _hashlib.sha256(self.PAYLOAD).hexdigest())
-        self.path = str(tmp_path / "models" / "deepsquare-k16-3.pb")
-        monkeypatch.setattr("beatport.tempocnn_model_file", lambda: self.path)
 
-    def _get(self, content=None, error=None):
-        return patch("beatport.requests.get",
-                     return_value=MagicMock(content=content if content is not None else self.PAYLOAD),
-                     side_effect=error)
+# Recorded 2026-12-10 from essentia-tensorflow 2.1b6.dev1389's own
+# TempoCNN(graphFilename="deepsquare-k16-3.pb") on _synthetic_beat(): the
+# global tempo, five local tempi, and each patch's top probability (via
+# TensorflowPredictTempoCNN).  The probabilities pin the preprocessing — a
+# wrong frame cut or patch normalisation moves them long before it moves
+# the argmax.
+_TF_SYNTH_GLOBAL = 125.0
+_TF_SYNTH_LOCAL = [125.0] * 5
+_TF_SYNTH_TOP_PROB = [0.92398, 0.92113, 0.92226, 0.92533, 0.92327]
 
-    def test_downloads_and_verifies(self):
-        with self._get() as get:
-            assert beatport._ensure_tempocnn_model() == self.path
-        get.assert_called_once_with(beatport.TEMPOCNN_MODEL_URL, timeout=beatport._HTTP_TIMEOUT)
-        assert open(self.path, "rb").read() == self.PAYLOAD
-        assert not _os.path.exists(self.path + ".part")
 
-    def test_verified_file_is_not_downloaded_again(self):
-        with self._get():
-            beatport._ensure_tempocnn_model()
-        with self._get() as get:
-            assert beatport._ensure_tempocnn_model() == self.path
-        get.assert_not_called()
+@pytest.mark.tempocnn_loader
+class TestTempoCNNOnnx:
+    """The committed ONNX model, run through real (plain) essentia."""
 
-    def test_checksum_mismatch_is_refused(self):
-        with self._get(content=b"tampered"):
-            assert beatport._ensure_tempocnn_model() is None
-        assert not _os.path.exists(self.path)
+    @pytest.fixture
+    def cnn(self):
+        es = pytest.importorskip("essentia.standard")
+        pytest.importorskip("onnxruntime")
+        cnn = beatport._load_tempocnn(es)
+        assert cnn is not None
+        return cnn
 
-    def test_corrupt_file_is_replaced(self):
-        _os.makedirs(_os.path.dirname(self.path))
-        open(self.path, "wb").write(b"truncat")
-        with self._get() as get:
-            assert beatport._ensure_tempocnn_model() == self.path
-        get.assert_called_once()
-        assert open(self.path, "rb").read() == self.PAYLOAD
+    def test_matches_tensorflow_on_a_synthetic_beat(self, cnn):
+        global_bpm, local, top = cnn(_synthetic_beat())
+        assert global_bpm == _TF_SYNTH_GLOBAL
+        assert local == _TF_SYNTH_LOCAL
+        assert top == pytest.approx(_TF_SYNTH_TOP_PROB, abs=1e-4)
 
-    def test_network_failure(self):
-        with self._get(error=OSError("offline")):
-            assert beatport._ensure_tempocnn_model() is None
+    def test_audio_shorter_than_one_patch_is_an_error(self, cnn):
+        """Essentia indexes an empty list here; we raise, which _analyze_track
+        records as a failed attempt."""
+        with pytest.raises(ValueError):
+            cnn(_synthetic_beat(seconds=5.0))
 
-    def test_essentia_without_tempocnn(self):
-        """Plain essentia (no TensorFlow): no second opinion, and no download."""
-        class PlainEssentia:
+    def test_committed_model_matches_its_provenance(self):
+        """models/README.md records how the model was made and its SHA-256."""
+        with open(beatport.TEMPOCNN_MODEL, "rb") as f:
+            digest = _hashlib.sha256(f.read()).hexdigest()
+        readme = _os.path.join(_os.path.dirname(beatport.TEMPOCNN_MODEL), "README.md")
+        with open(readme) as f:
+            assert digest in f.read()
+
+
+class TestTempoCNNMajority:
+    """Essentia's majority vote: most local votes wins; a tie goes to the
+    candidate that appeared first."""
+
+    def test_most_votes_wins(self):
+        assert beatport._tempocnn_majority([60.0, 120.0, 120.0]) == 120.0
+
+    def test_tie_goes_to_first_seen(self):
+        assert beatport._tempocnn_majority([121.0, 120.0, 120.0, 121.0]) == 121.0
+
+
+@pytest.mark.tempocnn_loader
+class TestLoadTempoCNN:
+    def test_essentia_without_tempocnn_input(self, caplog):
+        class OldEssentia:
             pass
-        with self._get() as get:
-            assert beatport._load_tempocnn(PlainEssentia()) is None
-        get.assert_not_called()
+        assert beatport._load_tempocnn(OldEssentia()) is None
+        assert "TensorflowInputTempoCNN" in caplog.text
 
-    def test_builds_predictor_from_verified_model(self):
-        es = MagicMock()
-        with self._get():
-            assert beatport._load_tempocnn(es) is es.TempoCNN.return_value
-        es.TempoCNN.assert_called_once_with(graphFilename=self.path)
+    def test_without_onnxruntime(self, caplog):
+        with patch.dict("sys.modules", {"onnxruntime": None}):
+            assert beatport._load_tempocnn(MagicMock()) is None
+        assert "onnxruntime" in caplog.text
 
-    def test_predictor_that_fails_to_load(self):
-        es = MagicMock()
-        es.TempoCNN.side_effect = RuntimeError("bad graph")
-        with self._get():
-            assert beatport._load_tempocnn(es) is None
+    def test_model_that_fails_to_load(self, monkeypatch, tmp_path, caplog):
+        pytest.importorskip("onnxruntime")
+        bad = tmp_path / "broken.onnx"
+        bad.write_bytes(b"not a model")
+        monkeypatch.setattr("beatport.TEMPOCNN_MODEL", str(bad))
+        assert beatport._load_tempocnn(MagicMock()) is None
+        assert "broken.onnx" in caplog.text
 
     def test_unavailable_model_is_tried_once_per_run(self):
-        es = MagicMock(spec=[])     # no TempoCNN attribute
+        es = MagicMock(spec=[])     # no TensorflowInputTempoCNN
         tools = beatport._Analyzers()
         tools._es = es
         with patch("beatport._load_tempocnn", wraps=beatport._load_tempocnn) as load:
@@ -1800,33 +1823,6 @@ class TestDetectTempoCNN:
         assert beatport._detect_tempocnn(b"mp3", es, cnn) == (124.0, 0.75)
         es.MonoLoader.assert_called_once()
         assert es.MonoLoader.call_args.kwargs["sampleRate"] == 11025
-
-    def test_essentia_warnings_muted_only_for_the_call(self):
-        """TempoCNN logs ~1,300 harmless "No network created" warnings per call."""
-        from types import SimpleNamespace
-        fake = SimpleNamespace(log=SimpleNamespace(warningActive=True))
-        seen = []
-        cnn = MagicMock(side_effect=lambda audio: seen.append(fake.log.warningActive)
-                        or (120.0, [120.0], [1.0]))
-        with patch.dict("sys.modules", {"essentia": fake}):
-            beatport._detect_tempocnn(b"mp3", MagicMock(), cnn)
-            assert seen == [False] and fake.log.warningActive is True
-            cnn.side_effect = RuntimeError("boom")
-            with pytest.raises(RuntimeError):
-                beatport._detect_tempocnn(b"mp3", MagicMock(), cnn)
-            assert fake.log.warningActive is True
-
-    def test_native_stderr_goes_to_the_log(self, capfd, caplog):
-        """TensorFlow's absl/MLIR notices bypass TF_CPP_MIN_LOG_LEVEL; they
-        must not reach dt_label's output, which dt_server shows on failure."""
-        import logging
-        with caplog.at_level(logging.DEBUG, logger="beatport"):
-            with beatport._native_stderr_to_log():
-                _os.write(2, b"I0000 mlir_graph_optimization_pass.cc:425] MLIR V1\n")
-            _os.write(2, b"after\n")
-        err = capfd.readouterr().err
-        assert "MLIR" not in err and "after" in err
-        assert "MLIR V1" in caplog.text
 
 
 class TestBpmVerifiedMigration:

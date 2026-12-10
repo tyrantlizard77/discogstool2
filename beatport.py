@@ -24,8 +24,6 @@ Run interactively to set up credentials:
 
 from __future__ import annotations
 
-import contextlib
-import hashlib
 import json
 import logging
 import logging.handlers
@@ -175,8 +173,19 @@ BPM_AGREE_TOLERANCE: float = 0.03   # relative, per ratio
 # backed by at least three independent detectors.
 TEMPOCNN_MIN_CONFIDENCE: float = 0.84
 TEMPOCNN_AGREE_TOLERANCE: float = 0.04
-TEMPOCNN_MODEL_URL = "https://essentia.upf.edu/models/tempo/tempocnn/deepsquare-k16-3.pb"
-TEMPOCNN_MODEL_SHA256 = "0086829d55c252262f2f768ce5c94512bf1ed759cdeb01a863766ed071478798"
+
+# The model runs on ONNX Runtime, from a copy in the repository converted from
+# Essentia's deepsquare-k16-3.pb (models/README.md: provenance, licence, how to
+# rebuild).  Running Essentia's own TempoCNN instead needs essentia-tensorflow,
+# whose bundled TensorFlow is ~460 MB of a ~480 MB install.
+TEMPOCNN_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                              "models", "deepsquare-k16-3.onnx")
+# Fixed by the model's training (Essentia's TensorflowPredictTempoCNN hardcodes
+# them): 1024-sample frames, 512 hop, at 11025 Hz; 256-frame patches (~12 s),
+# 128 frames apart; 256 output classes, the first being 30 BPM.
+_TEMPOCNN_FRAME, _TEMPOCNN_HOP = 1024, 512
+_TEMPOCNN_PATCH, _TEMPOCNN_PATCH_HOP = 256, 128
+_TEMPOCNN_BPM_OFFSET = 30.0
 
 # ── Auth config path ───────────────────────────────────────────────────────────
 
@@ -194,10 +203,6 @@ def cache_file() -> str:
 
 def log_file() -> str:
     return util.userfile("beatport.log")
-
-
-def tempocnn_model_file() -> str:
-    return os.path.join(util.datadir(), "models", "deepsquare-k16-3.pb")
 
 
 def __getattr__(name: str):
@@ -1735,8 +1740,8 @@ class _Analyzers:
     """Essentia, and TempoCNN when its model is available.
 
     Both are loaded on first use and at most once per instance, so a fully
-    cached release never imports essentia (slow: it loads TensorFlow), and a
-    run whose tracks Essentia decides on its own never loads the model.
+    cached release never imports essentia, and a run whose tracks Essentia
+    decides on its own never loads the model.
     """
 
     def __init__(self) -> None:
@@ -1746,8 +1751,6 @@ class _Analyzers:
 
     def essentia(self) -> object:
         if self._es is None:
-            # Must precede the import: TensorFlow reads it when it loads.
-            os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
             import essentia.standard as es  # type: ignore[import-untyped]
             self._es = es
         return self._es
@@ -1765,104 +1768,80 @@ class _Analyzers:
         return self._cnn
 
 
-def _load_tempocnn(es: object) -> object | None:
-    """Build Essentia's TempoCNN predictor, or return None (and say why).
+def _load_tempocnn(es: object) -> _TempoCNN | None:
+    """Build the TempoCNN predictor, or return None (and say why).
 
     Every failure degrades to the decision without step 3, which is exactly
     what printed before TempoCNN existed.
     """
-    if not hasattr(es, "TempoCNN"):
-        log.warning("TempoCNN unavailable: the installed essentia lacks it "
-                    "(install essentia-tensorflow) — no second opinion on blanks")
-        return None
-    model = _ensure_tempocnn_model()
-    if model is None:
+    if not hasattr(es, "TensorflowInputTempoCNN"):
+        log.warning("TempoCNN unavailable: the installed essentia lacks "
+                    "TensorflowInputTempoCNN — no second opinion on blanks")
         return None
     try:
-        with _native_stderr_to_log():
-            return es.TempoCNN(graphFilename=model)  # type: ignore[attr-defined]
+        import onnxruntime as ort  # type: ignore[import-untyped]
+    except ImportError as e:
+        log.warning("TempoCNN unavailable: onnxruntime not importable: %s", e)
+        return None
+    try:
+        opts = ort.SessionOptions()
+        opts.log_severity_level = 3     # errors only: dt_server shows stderr
+        session = ort.InferenceSession(TEMPOCNN_MODEL, sess_options=opts,
+                                       providers=["CPUExecutionProvider"])
     except Exception as e:
-        log.warning("TempoCNN unavailable: loading %s failed: %s", model, e)
+        log.warning("TempoCNN unavailable: loading %s failed: %s", TEMPOCNN_MODEL, e)
         return None
+    return _TempoCNN(es, session)
 
 
-def _ensure_tempocnn_model() -> str | None:
-    """Path to the TempoCNN model, downloading it on first use.
+class _TempoCNN:
+    """Essentia's TempoCNN algorithm, with the network run by ONNX Runtime.
 
-    The file is verified against ``TEMPOCNN_MODEL_SHA256`` both after download
-    and on every load, so a truncated or substituted model is never used.
-    Returns None (logged) if it can't be had.
+    Reproduces ``essentia.standard.TempoCNN`` at its defaults (patch hop 128,
+    last partial patch discarded, majority vote): Essentia's own
+    TensorflowInputTempoCNN mel bands, cut into patches, each standardised
+    by its own mean and population standard deviation, then shaped
+    (batch, mels, time, 1) for the model.  On 110 Beatport previews it gave
+    the same local and global tempi as essentia-tensorflow, probabilities
+    within 2e-5; all 70 readings then in the cache came out identical.
     """
-    path = tempocnn_model_file()
-    try:
-        if os.path.exists(path):
-            with open(path, "rb") as f:
-                if hashlib.sha256(f.read()).hexdigest() == TEMPOCNN_MODEL_SHA256:
-                    return path
-            log.warning("TempoCNN model %s fails its checksum — downloading again", path)
-        log.info("Downloading TempoCNN model from %s", TEMPOCNN_MODEL_URL)
-        resp = requests.get(TEMPOCNN_MODEL_URL, timeout=_HTTP_TIMEOUT)
-        resp.raise_for_status()
-        digest = hashlib.sha256(resp.content).hexdigest()
-        if digest != TEMPOCNN_MODEL_SHA256:
-            log.warning("TempoCNN unavailable: downloaded model has SHA-256 %s, "
-                        "expected %s", digest, TEMPOCNN_MODEL_SHA256)
-            return None
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".part"
-        with open(tmp, "wb") as f:
-            f.write(resp.content)
-        os.replace(tmp, path)
-        return path
-    except Exception as e:
-        log.warning("TempoCNN unavailable: could not fetch its model: %s", e)
-        return None
+
+    def __init__(self, es: object, session: object) -> None:
+        self._es = es
+        self._session = session
+        self._input = session.get_inputs()[0].name  # type: ignore[attr-defined]
+
+    def __call__(self, audio: object) -> tuple[float, list[float], list[float]]:
+        """(global BPM, local BPM per patch, each patch's top probability)."""
+        import numpy as np
+        es = self._es
+        mel = es.TensorflowInputTempoCNN()  # type: ignore[attr-defined]
+        frames = es.FrameGenerator(audio, frameSize=_TEMPOCNN_FRAME,  # type: ignore[attr-defined]
+                                   hopSize=_TEMPOCNN_HOP)
+        bands = np.array([mel(frame) for frame in frames], dtype=np.float32)
+        starts = range(0, len(bands) - _TEMPOCNN_PATCH + 1, _TEMPOCNN_PATCH_HOP)
+        if not starts:
+            raise ValueError(f"audio too short for TempoCNN: {len(bands)} frames, "
+                             f"need {_TEMPOCNN_PATCH}")
+        x = np.stack([bands[i:i + _TEMPOCNN_PATCH] for i in starts])
+        mean = x.mean(axis=(1, 2), keepdims=True)
+        std = x.std(axis=(1, 2), keepdims=True)
+        std[std == 0] = 1.0             # Essentia's skipConstantSlices
+        x = ((x - mean) / std).transpose(0, 2, 1)[..., np.newaxis]
+        probs = self._session.run(None, {self._input: x.astype(np.float32)})[0]  # type: ignore[attr-defined]
+        local = [float(i) + _TEMPOCNN_BPM_OFFSET for i in probs.argmax(axis=1)]
+        return _tempocnn_majority(local), local, [float(p) for p in probs.max(axis=1)]
 
 
-@contextlib.contextmanager
-def _essentia_warnings_off():
-    """Silence Essentia's own logger's warnings for the duration.
-
-    A TempoCNN built before any other Essentia algorithm has *run* (which is
-    how _Analyzers loads it) logs ~1,300 copies of "No network created, or
-    last created network has been deleted..." per call.  Its results are
-    identical either way (checked on real previews), so the warning is noise,
-    and it is emitted asynchronously, too late for _native_stderr_to_log.
-    """
-    elog = getattr(sys.modules.get("essentia"), "log", None)
-    previous = getattr(elog, "warningActive", None)
-    if previous is None:
-        yield
-        return
-    elog.warningActive = False  # type: ignore[union-attr]
-    try:
-        yield
-    finally:
-        elog.warningActive = previous  # type: ignore[union-attr]
-
-
-@contextlib.contextmanager
-def _native_stderr_to_log():
-    """Send native (fd 2) stderr to the debug log for the duration.
-
-    TensorFlow prints absl/MLIR notices straight to fd 2 before its own
-    logging is configured, so TF_CPP_MIN_LOG_LEVEL can't silence them.
-    dt_server merges dt_label's stderr into the job output, where those
-    lines would head every error message.
-    """
-    sys.stderr.flush()
-    saved = os.dup(2)
-    with tempfile.TemporaryFile() as tmp:
-        os.dup2(tmp.fileno(), 2)
-        try:
-            yield
-        finally:
-            os.dup2(saved, 2)
-            os.close(saved)
-            tmp.seek(0)
-            text = tmp.read().decode("utf-8", "replace").strip()
-            if text:
-                log.debug("native stderr: %s", text)
+def _tempocnn_majority(local_bpms: Sequence[float]) -> float:
+    """Essentia's majority vote: the most common local tempo; a tie goes to
+    the one that appeared first."""
+    best, votes = local_bpms[0], 0
+    for bpm in dict.fromkeys(local_bpms):
+        n = local_bpms.count(bpm)
+        if n > votes:
+            best, votes = bpm, n
+    return best
 
 
 def _analyze_track(
@@ -2090,8 +2069,7 @@ def _detect_tempocnn(mp3_bytes: bytes, es: object, cnn: object) -> tuple[float, 
     recommends for it.  Raises on analysis failure.
     """
     audio = _load_audio(mp3_bytes, es, sampleRate=11025, resampleQuality=4)
-    with _essentia_warnings_off(), _native_stderr_to_log():
-        global_bpm, local_bpms, _probs = cnn(audio)  # type: ignore[operator]
+    global_bpm, local_bpms, _probs = cnn(audio)  # type: ignore[operator]
     return float(global_bpm), _tempocnn_confidence(float(global_bpm), list(local_bpms))
 
 

@@ -21,19 +21,6 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
-# ── Stub third-party packages that aren't installed in the test environment ───
-# Must happen before any project module is imported.
-
-_es_mock = MagicMock()
-sys.modules.setdefault("essentia", _es_mock)
-sys.modules.setdefault("essentia.standard", _es_mock)
-
-# client_interface.py imports discogs_client and PIL at module level
-sys.modules.setdefault("discogs_client", MagicMock())
-_pil_mock = MagicMock()
-sys.modules.setdefault("PIL", _pil_mock)
-sys.modules.setdefault("PIL.Image", _pil_mock)
-
 # ── Load dt_bpm (no .py extension) ────────────────────────────────────────────
 
 _DT_BPM_PATH = os.path.join(

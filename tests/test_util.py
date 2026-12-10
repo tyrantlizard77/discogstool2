@@ -382,8 +382,8 @@ class TestSuiteIsolation:
         _forgive_attempts()
 
     def test_blocked_error_is_not_an_oserror(self):
-        """Code that degrades gracefully on network errors (Beatport, the
-        TempoCNN download) catches OSError and requests' exceptions.  The guard
+        """Code that degrades gracefully on network errors (Beatport, preview
+        downloads) catches OSError and requests' exceptions.  The guard
         must not be swallowed by those handlers, or a leaking test stays green."""
         import requests
         from conftest import NetworkBlocked
@@ -400,7 +400,7 @@ class TestSuiteIsolation:
 
     def test_swallowed_attempt_still_fails_the_test(self):
         """Much of the app catches every Exception around network calls
-        (preview downloads, the TempoCNN model fetch, dt_server's worker), so
+        (preview downloads, dt_server's worker), so
         raising alone can't be relied on.  Every attempt is also recorded, and
         the guard fails the test at teardown even when the error was caught."""
         import socket

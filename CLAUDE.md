@@ -43,6 +43,7 @@ publish_chrome.sh     Chrome Web Store upload/publish (unlisted)
 docs/                 Chrome Web Store setup guide
 requirements.txt      Python dependencies
 Brewfile              Homebrew dependencies (`brew bundle`)
+models/               TempoCNN as ONNX, with its AGPL licence, provenance and rebuild script
 ```
 
 All entry-point scripts have no `.py` extension. Tests load them via `importlib.machinery.SourceFileLoader`.
@@ -139,16 +140,25 @@ Catno normalisation strips: Unicode combining marks, zero-width spaces (Cf categ
 
 1. **A confident Essentia detection wins** (in range 40–250 and confidence ≥ `BPM_VERIFY_MIN_CONFIDENCE` = 2.5; `_accept_detected_bpm` is this gate alone). Beatport is not consulted, even when Essentia's figure is a multiple of it. These have proved accurate in practice.
 2. **Otherwise Beatport's declared BPM is used, but only if Essentia agrees with it**: the same tempo, or one of the metrical errors beat trackers make (½, 2×, ⅔, 3⁄2; `BPM_AGREE_RATIOS`, within 3%). Two independent sources agreeing is the evidence. Beatport alone is never trusted, because commit `3f6eca2` (May 2026) dropped it for being wrong too often.
-3. **Otherwise TempoCNN, if it is confident.** TempoCNN (`deepsquare-k16`, via `essentia-tensorflow`) runs **only when steps 1–2 leave a blank**, so it never changes a BPM they would print. Its confidence is the fraction of its local (~12 s) estimates within 4% of its global one; ≥ `TEMPOCNN_MIN_CONFIDENCE` = 0.84, in range 40–250, prints.
+3. **Otherwise TempoCNN, if it is confident.** TempoCNN (`deepsquare-k16`, on ONNX Runtime) runs **only when steps 1–2 leave a blank**, so it never changes a BPM they would print. Its confidence is the fraction of its local (~12 s) estimates within 4% of its global one; ≥ `TEMPOCNN_MIN_CONFIDENCE` = 0.84, in range 40–250, prints.
 4. **Otherwise no BPM.** A blank write zone beats a wrong number.
 
 Why step 2 exists: Essentia is poor at breakbeats. On r38807421 (drum & bass, Beatport ~160) it heard 80 or 106.6 at low confidence, and 11 of 12 tracks printed nothing. Lowering the threshold instead would have printed mostly wrong numbers: the only two detections near 160 had the *lowest* confidence. Across the cache, step 2 fills 574 of 803 blanks. It also helps techno, where about a third of tracks were blank.
 
 Why step 3 exists: Essentia leaves many tracks blank that it nearly gets right. On a seeded sample of 30 house/techno releases (2026-12-07), TempoCNN filled 25 of 57 blanks. Of those, librosa, Essentia's unconfident reading or Beatport agreed at the same tempo on 24, and two of them agreed on 18. The one probable miss was at exactly 0.84 (*You've Never Been to Konotop*: 120, where Essentia and librosa both heard ~162). On ambient/IDM releases it is weaker: half its fills there had only Essentia's low-confidence reading behind them. Beatport was no help as a referee: on these tracks it was often far off (83 for a 133).
 
-**The TempoCNN model** (5 MB) is not in git. `_ensure_tempocnn_model()` downloads it on first use from essentia.upf.edu into `~/.discogstool/models/`, checking it against the pinned `TEMPOCNN_MODEL_SHA256` after download and on every load. If anything fails (offline, checksum mismatch, plain `essentia` without TensorFlow), `_load_tempocnn` logs once and step 3 is skipped, so the label prints exactly what it did before TempoCNN. `_Analyzers` loads essentia and the model lazily, at most once per run: a fully cached release never imports essentia, and a release Essentia decides alone never loads the model.
+**The TempoCNN model is in git, as ONNX** (`models/deepsquare-k16-3.onnx`, 4.8 MB), and runs on `onnxruntime` with plain `essentia`. Essentia's own `TempoCNN` needs `essentia-tensorflow`, and TensorFlow was ~460 MB of its ~480 MB install, too much to ship in an app for one second opinion. `_TempoCNN` reproduces Essentia's algorithm at its defaults:
 
-**TensorFlow noise.** `TF_CPP_MIN_LOG_LEVEL` is set before essentia is imported, but it can't silence absl/MLIR notices printed before TensorFlow's logger is initialised. `_native_stderr_to_log()` redirects fd 2 into the debug log around TempoCNN, because dt_server merges dt_label's stderr into job error messages. It catches all but one asynchronous `MLIR V1 optimization pass is not enabled` line per process. Separately, a TempoCNN built before any other Essentia algorithm has *run* logs ~1,300 copies of `No network created…` per call. The results are identical either way, so `_essentia_warnings_off()` mutes Essentia's own warnings for the call.
+- Essentia's own `TensorflowInputTempoCNN` computes the mel bands; plain essentia has it.
+- They are cut into 256-frame patches every 128 frames, and the last partial patch is dropped.
+- Each patch is standardised by its own mean and *population* standard deviation (`TensorNormalize`, axis 0).
+- The patches are shaped (batch, 40, 256, 1), and the most common local tempo wins (`_tempocnn_majority`; a tie goes to the first seen).
+
+Against essentia-tensorflow it matched on 110 previews, and all 70 readings then cached came out identical. `models/README.md` has the provenance, the licence (AGPLv3, from Essentia), and `convert_tempocnn.sh`. tf2onnx's output is **not byte-reproducible**: generated node names vary between runs, though the weights don't. So a rebuild means re-running `TestTempoCNNOnnx`, which holds the model to figures recorded from TensorFlow on a synthetic beat, and updating the SHA-256 in that README, which a test checks.
+
+If essentia lacks `TensorflowInputTempoCNN`, `onnxruntime` won't import, or the model won't load, `_load_tempocnn` logs once and step 3 is skipped, so the label prints exactly what it did before TempoCNN. ONNX Runtime's log level is set to errors only, since dt_server merges dt_label's stderr into job error messages. `_Analyzers` loads essentia and the model lazily, at most once per run: a fully cached release never imports essentia, and a release Essentia decides alone never loads the model.
+
+An earlier revision ran TempoCNN through essentia-tensorflow and downloaded the `.pb` into `~/.discogstool/models/`. It needed two workarounds: fd-2 redirection for TensorFlow's absl/MLIR notices, and muting ~1,300 `No network created…` warnings per call. Both went with TensorFlow. A leftover `~/.discogstool/models/deepsquare-k16-3.pb` is unused and can be deleted.
 
 Results are cached permanently in `bpm_verified`, keyed by Beatport track ID. On a cache hit, `_cached_bpm()` **keeps a stored BPM** and re-decides only stored blanks from the cached measurement. That is how step 2 reaches tracks analysed before it existed, without re-downloading. Re-deciding everything would also rewrite the 152 rows analysed before the May change, whose stored BPM is Beatport's figure (34 would go blank, 19 shift by ~1 BPM), so that only happens on request with `--reverify`. CLI flags: `--no-verify` skips verification, `--reverify` ignores cached results and re-analyses.
 
@@ -173,7 +183,6 @@ TempoCNN readings live in the same row (`cnn_bpm`, `cnn_confidence`). NULL means
 | `~/.discogstool/beatport_auth.json` | JSON | Beatport + Anthropic credentials |
 | `~/.discogstool/discogs.db` | SQLite | Discogs release cache (7-day TTL, pickled) |
 | `~/.discogstool/beatport.db` | SQLite | Beatport release cache + match/nomatch + bpm_verified |
-| `~/.discogstool/models/deepsquare-k16-3.pb` | TensorFlow graph | TempoCNN model, downloaded on first use, SHA-256 pinned |
 | `~/.discogstool/beatport.log` | Rotating text | Debug log for every Beatport matching decision |
 | `~/.discogstool/label_config` | `key=value` | Printer address, model, default profile |
 | `~/.discogstool/find_config` | `key=value` | dt_find model override (`find_anthropic_model`) |

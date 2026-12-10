@@ -162,10 +162,10 @@ def _no_tempocnn_by_default(request: pytest.FixtureRequest,
                             monkeypatch: pytest.MonkeyPatch) -> None:
     """TempoCNN is unavailable unless a test opts in.
 
-    Any BPM test that ends blank would otherwise reach the real loader, which
-    downloads a 5 MB model over the network.  Tests of TempoCNN either patch
-    ``beatport._load_tempocnn`` with a fake predictor, or are marked
-    ``tempocnn_loader`` to exercise the loader itself with ``requests`` mocked.
+    Any BPM test that ends blank would otherwise reach the real loader and
+    run the real model on whatever its mocked essentia returns.  Tests of
+    TempoCNN either patch ``beatport._load_tempocnn`` with a fake predictor,
+    or are marked ``tempocnn_loader`` to exercise the loader and the model.
     """
     if request.node.get_closest_marker("tempocnn_loader"):
         return

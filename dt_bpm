@@ -8,8 +8,8 @@ For each track reports:
   • TempoCNN's reading, when it was consulted (only for otherwise-blank tracks)
   • Final (chosen) BPM
 
-Requires the ``essentia-tensorflow`` Python package (plain ``essentia`` works,
-without TempoCNN).
+Requires the ``essentia`` Python package, and ``onnxruntime`` for TempoCNN
+(without it, the report simply has no TempoCNN readings).
 
 Usage
 -----
