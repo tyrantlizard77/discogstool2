@@ -57,6 +57,7 @@ import os
 import time
 import json
 import libtags
+import mutagen.flac
 import tempfile
 import shutil
 import subprocess
@@ -266,13 +267,38 @@ def process_wav_file(path, outdir, track, copy):
 
     process_file(tmpout, outdir, track)
 
-def process_flac_file(path, outdir, track):
+def _flac_wav_codec(bits):
+    """The WAV codec that holds every bit of `bits`-bit FLAC samples.
+
+    It matters: ffmpeg's WAV default is 16-bit, which would truncate a 24-bit
+    rip.  Odd depths (12, 20) go in the next container up, losslessly."""
+    if bits <= 16:
+        return "pcm_s16le"
+    return "pcm_s24le" if bits <= 24 else "pcm_s32le"
+
+def decode_flac(path):
+    """Decode a FLAC file to a temporary WAV, sample for sample.
+
+    ffmpeg rather than the flac binary, so the app bundle needs one audio
+    tool.  The samples match `flac -d` exactly (pinned by TestDecodeFlac)."""
+    try:
+        bits = mutagen.flac.FLAC(path).info.bits_per_sample
+    except Exception as e:
+        raise ConversionException(f"FLAC decoding failed: {e}") from e
+    codec = _flac_wav_codec(bits)
     tmpwav = new_tmp(".wav")
     debug("Converting to intermediate .wav...")
-    retval = subprocess.call(["flac", "--silent", "-f", "-d", "-o", tmpwav, path])
+    retval = subprocess.call([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+        "-y", "-i", path, "-map", "0:a:0", "-map_metadata", "-1",
+        "-c:a", codec, "-bitexact", tmpwav,
+    ])
     if retval:
         raise ConversionException("FLAC decoding failed")
-    process_wav_file(tmpwav, outdir, track, False)
+    return tmpwav
+
+def process_flac_file(path, outdir, track):
+    process_wav_file(decode_flac(path), outdir, track, False)
 
 def process_mp3_file(path, outdir, track, copy):
     # Make a copy and process the copied file

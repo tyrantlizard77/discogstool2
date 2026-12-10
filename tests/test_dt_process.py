@@ -404,3 +404,122 @@ class TestSplitFallbackCascade:
                  [_sec(400), _sec(600)]]
         _, written = _run_split(tmp_path, total_tracks=3, loops=loops)
         assert sum(n for _, n in written) == _sec(600)
+
+
+# ─── decode_flac: ffmpeg in place of the flac binary ─────────────────────────
+#
+# The app bundle ships one audio binary, ffmpeg, so pre-split .flac tracks are
+# decoded with it rather than `flac -d`.  The intermediate WAV must carry the
+# same samples flac produced: a 24-bit rip silently written as 16-bit (ffmpeg's
+# WAV default) would lose the extra resolution before loudnorm ever saw it.
+
+import random
+import shutil
+import struct
+import subprocess
+import wave
+
+
+def _riff_chunks(path: str) -> dict[bytes, bytes]:
+    """The chunks of a RIFF/WAVE file, by id.  Handles WAVE_FORMAT_EXTENSIBLE,
+    which `wave` can't read on 3.9 and flac writes for 24-bit audio."""
+    with open(path, "rb") as f:
+        data = f.read()
+    assert data[:4] == b"RIFF" and data[8:12] == b"WAVE"
+    chunks, pos = {}, 12
+    while pos + 8 <= len(data):
+        cid, size = data[pos:pos + 4], struct.unpack("<I", data[pos + 4:pos + 8])[0]
+        chunks[cid] = data[pos + 8:pos + 8 + size]
+        pos += 8 + size + (size & 1)
+    return chunks
+
+
+def _pcm_format(path: str) -> tuple[int, int, int]:
+    """(channels, sample rate, bits per sample) from the fmt chunk."""
+    fmt = _riff_chunks(path)[b"fmt "]
+    channels, rate = struct.unpack("<HI", fmt[2:8])
+    bits = struct.unpack("<H", fmt[14:16])[0]
+    return channels, rate, bits
+
+
+def _write_noise_wav(path: str, bits: int, channels: int, rate: int,
+                     seconds: float = 0.5) -> None:
+    rng = random.Random(bits * 1000 + channels * 100 + rate)
+    width = bits // 8
+    lo, hi = -(1 << (bits - 1)), (1 << (bits - 1)) - 1
+    frames = bytearray()
+    for _ in range(int(rate * seconds) * channels):
+        frames += rng.randint(lo, hi).to_bytes(width, "little", signed=True)
+    with wave.open(path, "wb") as w:
+        w.setnchannels(channels)
+        w.setsampwidth(width)
+        w.setframerate(rate)
+        w.writeframes(bytes(frames))
+
+
+_have_codecs = shutil.which("ffmpeg") and shutil.which("flac")
+
+
+@pytest.mark.skipif(not _have_codecs, reason="needs the ffmpeg and flac binaries")
+class TestDecodeFlac:
+    @pytest.fixture(autouse=True)
+    def _tmpdir(self, tmp_path):
+        dt_process.worker_config = {"tmpdir": str(tmp_path), "verbose": False}
+        self.tmp = tmp_path
+
+    def _flac(self, bits: int, channels: int, rate: int) -> str:
+        src = str(self.tmp / f"src_{bits}_{channels}_{rate}.wav")
+        _write_noise_wav(src, bits, channels, rate)
+        out = src[:-4] + ".flac"
+        subprocess.run(["flac", "--silent", "-f", "-o", out, src], check=True)
+        return out
+
+    @pytest.mark.parametrize("bits,channels,rate", [
+        (16, 2, 44100),
+        (24, 2, 96000),
+        (24, 2, 44100),
+        (16, 1, 48000),
+    ])
+    def test_matches_flac_binary(self, bits, channels, rate):
+        """ffmpeg's WAV has exactly the samples and format `flac -d` gives."""
+        flac = self._flac(bits, channels, rate)
+        reference = str(self.tmp / "reference.wav")
+        subprocess.run(["flac", "--silent", "-f", "-d", "-o", reference, flac],
+                       check=True)
+
+        decoded = dt_process.decode_flac(flac)
+
+        assert _pcm_format(decoded) == _pcm_format(reference) == (channels, rate, bits)
+        assert _riff_chunks(decoded)[b"data"] == _riff_chunks(reference)[b"data"]
+
+    def test_does_not_call_the_flac_binary(self):
+        flac = self._flac(16, 2, 44100)
+        real_call, real_run = subprocess.call, subprocess.run
+        seen = []
+
+        def spy(fn):
+            def wrapper(cmd, *a, **kw):
+                seen.append(os.path.basename(cmd[0]))
+                return fn(cmd, *a, **kw)
+            return wrapper
+
+        with patch("subprocess.call", spy(real_call)), \
+             patch("subprocess.run", spy(real_run)):
+            dt_process.decode_flac(flac)
+        assert seen and "flac" not in seen
+
+    def test_corrupt_file_raises(self):
+        bad = str(self.tmp / "bad.flac")
+        with open(bad, "wb") as f:
+            f.write(b"fLaC" + b"\0" * 64)
+        with pytest.raises(ConversionException):
+            dt_process.decode_flac(bad)
+
+
+class TestFlacWavCodec:
+    @pytest.mark.parametrize("bits,codec", [
+        (8, "pcm_s16le"), (12, "pcm_s16le"), (16, "pcm_s16le"),
+        (20, "pcm_s24le"), (24, "pcm_s24le"), (32, "pcm_s32le"),
+    ])
+    def test_container_holds_every_bit(self, bits, codec):
+        assert dt_process._flac_wav_codec(bits) == codec

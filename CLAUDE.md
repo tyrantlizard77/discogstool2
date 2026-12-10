@@ -329,8 +329,7 @@ python3 beatport.py --clear-match 12345678      # remove cached result
 
 `Brewfile` lists them; `brew bundle` installs them, `brew bundle check` reports what's missing. Keep it, README's table and this list in step (`tests/test_brewfile.py` checks the first two).
 
-- `ffmpeg` — audio encoding, loudnorm filter
-- `flac` — FLAC decoding
+- `ffmpeg` — FLAC decoding, audio encoding, loudnorm filter. It decodes pre-split `.flac` tracks in place of the `flac` binary, so the app bundle ships one audio tool. `decode_flac()` writes the intermediate WAV at the FLAC's own depth (ffmpeg's WAV default is 16-bit, which would truncate a 24-bit rip); `TestDecodeFlac` holds it byte-identical to `flac -d`, so it skips where `flac` isn't installed; the Brewfile keeps `flac` as an optional, tests-only line.
 - `fribidi` — lets Pillow shape complex scripts (see Font fallback)
 - `node` — runs `tests/js/popup_harness.js`; npm installs `web-ext` for `sign_extension.sh`
 - Brother QL driver — `pip install brother-ql-inventree` (for physical printing)

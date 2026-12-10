@@ -23,7 +23,7 @@ def _readme_table_tools() -> set[str]:
 
 
 def test_brewfile_lists_the_known_dependencies():
-    assert {"ffmpeg", "flac", "fribidi", "node"} <= _brewfile_formulae()
+    assert {"ffmpeg", "fribidi", "node"} <= _brewfile_formulae()
 
 
 def test_readme_table_matches_brewfile():
