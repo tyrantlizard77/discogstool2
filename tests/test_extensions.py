@@ -67,12 +67,13 @@ class TestSharedSources:
         )
         assert "browser." not in code
 
-    def test_no_local_llm_references(self):
-        """dt_find runs on Claude only; nothing in the UI may offer a local LLM."""
+    def test_no_llm_references(self):
+        """No LLM service is left to show: the local LLM and Anthropic both went."""
         for name in _SHARED_FILES:
             src = open(os.path.join(_SHARED, name), encoding="utf-8").read()
             assert "conn-llm" not in src, name
             assert "Local LLM" not in src, name
+            assert "anthropic" not in src.lower(), name
 
     def test_every_element_id_popup_js_uses_exists_in_html(self):
         """popup.js and popup.html have to agree on element IDs.

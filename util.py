@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import json
 import csv
 
 DATA_DIRNAME = ".discogstool"
@@ -37,7 +36,7 @@ def userfile(fname: str) -> str:
 
 
 # ── key=value config files ────────────────────────────────────────────────────
-# dt_label, dt_find and dt_server each had their own byte-identical copy of
+# dt_label, dt_find (since removed) and dt_server each had their own copy of
 # this parser.  The quirks below are load-bearing for existing config files and
 # are pinned by tests/test_config_parsing.py.
 
@@ -72,25 +71,6 @@ def save_kv_config(path: str, config: dict, header: str | None = None) -> None:
             f.write(f"# {header}\n")
         for k, v in config.items():
             f.write(f"{k}={v}\n")
-
-
-def resolve_anthropic_key() -> str | None:
-    """Return the Anthropic API key, or None if not configured.
-
-    Checked in order: `anthropic_api_key` in ~/.discogstool/beatport_auth.json,
-    then the ANTHROPIC_API_KEY environment variable.  This lookup previously
-    existed in four places (dt_server twice, dt_find, beatport).
-    """
-    auth_file = userfile("beatport_auth.json")
-    if os.path.exists(auth_file):
-        try:
-            with open(auth_file) as f:
-                key = json.load(f).get("anthropic_api_key")
-            if key:
-                return key
-        except (OSError, ValueError):
-            pass   # unreadable or malformed — fall through to the env var
-    return os.environ.get("ANTHROPIC_API_KEY") or None
 
 
 def file_extension(path: str) -> str:

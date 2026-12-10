@@ -244,54 +244,6 @@ class TestSaveKvConfig:
         assert util.load_kv_config(p)["url"] == "http://h:8000/v1?k=v"
 
 
-class TestResolveAnthropicKey:
-    """Precedence: beatport_auth.json, then ANTHROPIC_API_KEY.
-
-    This lookup previously existed in four places (dt_server twice, dt_find,
-    beatport). These tests pin the order so the shared helper cannot drift.
-    """
-
-    def _auth(self, tmp_path, payload):
-        d = tmp_path / ".discogstool"
-        d.mkdir(exist_ok=True)
-        (d / "beatport_auth.json").write_text(payload)
-        return str(tmp_path)
-
-    def test_reads_key_from_auth_file(self, tmp_path, monkeypatch):
-        home = self._auth(tmp_path, '{"anthropic_api_key": "sk-from-file"}')
-        monkeypatch.setenv("HOME", home)
-        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-        assert util.resolve_anthropic_key() == "sk-from-file"
-
-    def test_auth_file_wins_over_env(self, tmp_path, monkeypatch):
-        home = self._auth(tmp_path, '{"anthropic_api_key": "sk-from-file"}')
-        monkeypatch.setenv("HOME", home)
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-from-env")
-        assert util.resolve_anthropic_key() == "sk-from-file"
-
-    def test_falls_back_to_env(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("HOME", str(tmp_path))
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-from-env")
-        assert util.resolve_anthropic_key() == "sk-from-env"
-
-    def test_empty_key_in_file_falls_through_to_env(self, tmp_path, monkeypatch):
-        home = self._auth(tmp_path, '{"anthropic_api_key": ""}')
-        monkeypatch.setenv("HOME", home)
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-from-env")
-        assert util.resolve_anthropic_key() == "sk-from-env"
-
-    def test_malformed_json_falls_through_to_env(self, tmp_path, monkeypatch):
-        home = self._auth(tmp_path, "{not json")
-        monkeypatch.setenv("HOME", home)
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-from-env")
-        assert util.resolve_anthropic_key() == "sk-from-env"
-
-    def test_none_when_nothing_configured(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("HOME", str(tmp_path))
-        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-        assert util.resolve_anthropic_key() is None
-
-
 class TestDataDirIsLazy:
     """Importing util must not touch the filesystem.
 

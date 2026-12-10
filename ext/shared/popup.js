@@ -291,7 +291,6 @@ function checkConnectionStatus() {
   const SERVICES = [
     { key: "discogs",   elId: "conn-discogs",   label: "Discogs"   },
     { key: "beatport",  elId: "conn-beatport",  label: "Beatport"  },
-    { key: "anthropic", elId: "conn-anthropic", label: "Anthropic" },
   ];
 
   fetch(`http://localhost:${port}/status`, { signal: AbortSignal.timeout(5000) })

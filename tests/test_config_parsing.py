@@ -38,7 +38,7 @@ import util  # noqa: E402
 # Every parser that must agree on this format.
 def _parsers():
     out = {"util": util.load_kv_config} if hasattr(util, "load_kv_config") else {}
-    for name in ("dt_label", "dt_find"):
+    for name in ("dt_label",):
         mod = _load(name)
         out[name] = lambda p, _m=mod: _read_via(_m, p)
     return out

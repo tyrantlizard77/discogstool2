@@ -143,13 +143,12 @@ class TestStatusEndpoint:
     def test_status_service_keys(self, client):
         """One dot per service in the popup footer.
 
-        The 'llm' entry went away with the local dt_find backend: its check had
-        collapsed into _check_anthropic (both just look for an API key), so the
-        popup was drawing two dots that could never disagree.
+        'llm' went with dt_find's local backend, and 'anthropic' with dt_find
+        and the Beatport Claude fallback (2026-12-10).
         """
         data = json.loads(client.get("/status").data)
         services = set(data) - {"ok", "version"}
-        assert services == {"discogs", "beatport", "anthropic"}
+        assert services == {"discogs", "beatport"}
 
     def test_status_content_type_json(self, client):
         response = client.get("/status")

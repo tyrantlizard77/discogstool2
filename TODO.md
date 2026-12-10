@@ -7,6 +7,10 @@ and show the same test passing. Prefer real cached data (`tests/conftest.py`
 
 ## Bugs
 
+- [x] **`dt_find` voice input could never transcribe.** It called
+  `recognize_apple()`, which SpeechRecognition doesn't have. Found 2026-12-10, and
+  moot the same day: dt_find, voice input and all Anthropic use were removed as
+  unused.
 - [x] **Discogs catno placeholder "none" was treated as a real catalogue number.**
   r38114823 printed "[none]", and CatnoMatcher searched Beatport for "none".
   `getCatno()` now drops the placeholder. Tests were red first (`TestCatnoPlaceholder`

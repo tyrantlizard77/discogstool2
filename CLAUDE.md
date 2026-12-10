@@ -12,7 +12,6 @@ A Python toolkit for digitising vinyl records and managing a Discogs collection.
 2. Run `dt_process` to split by region, fetch metadata from Discogs, EBU-R128 normalise, convert to AIFF/ALAC, embed cover art and tags
 3. Optionally run `dt_label` (or trigger it via the browser extension + `dt_server`) to print a Brother thermal sleeve label
 4. Use `dt_collection` to compare local files against a Discogs collection export and update stale metadata
-5. Use `dt_find` to identify an unknown record via voice/text description through an LLM + Discogs search agent loop
 
 ---
 
@@ -22,11 +21,10 @@ A Python toolkit for digitising vinyl records and managing a Discogs collection.
 dt_server          Flask HTTP bridge (localhost:5679) for the browser extensions
 dt_process         Audio processing pipeline (split → normalise → convert → tag)
 dt_label           Label renderer + printer
-dt_find            LLM-driven record identification (voice or typed)
 dt_collection      Collection scanner and metadata update tool
 
 client_interface.py   Discogs API wrapper (OAuth, release/track objects)
-beatport.py           Beatport BPM lookup (matching, caching, AnthropicMatcher)
+beatport.py           Beatport BPM lookup (matching, caching, BPM analysis)
 database.py           Discogs response cache (SQLite + pickle)
 libtags.py            Audio tag I/O (Mutagen — ID3, MP4, FLAC)
 wavfile.py            WAV reader with region/loop support (Reaper smpl chunk)
@@ -60,7 +58,7 @@ Chrome requires MV3, which makes the background script a service worker that Chr
 
 CORS on dt_server echoes back only `moz-extension://` and `chrome-extension://` origins — never a wildcard, and never an `http(s)` origin, since the server binds to localhost where any visited page could otherwise reach it.
 
-The extension popup calls `http://localhost:5679/status` (health) and `POST /print` (release_id, profile, preview, split, discs). The server delegates to `dt_label` as a subprocess, serves preview PNGs from a temp dir, and reports Discogs/Beatport/Anthropic credential status in the `/status` response. The popup footer displays three connection dots: Discogs, Beatport, and Anthropic. There was a fourth ("Finder") for the dt_find backend; once the local LLM option went away its check was byte-identical to the Anthropic one — the same key serves both the Beatport matcher and dt_find — so two dots could never disagree and one was removed. `tests/test_dt_server.py` pins the `/status` service key set.
+The extension popup calls `http://localhost:5679/status` (health) and `POST /print` (release_id, profile, preview, split, discs). The server delegates to `dt_label` as a subprocess, serves preview PNGs from a temp dir, and reports Discogs/Beatport credential status in the `/status` response. The popup footer displays two connection dots: Discogs and Beatport. (An Anthropic dot went with the LLM features, below.) `tests/test_dt_server.py` pins the `/status` service key set.
 
 **Popup settings are split by lifetime.** The port and the label profile persist in `storage.local`; the three option checkboxes (split by disc, hide BPM, preview only) do not. They start cleared each time the popup opens and `clearOptions()` resets them — along with the discs field — once a real print is enqueued. A preview deliberately does *not* clear them, because previews come in runs and re-ticking the same boxes to re-render the same label is worse than the risk it avoids. This also means `background.js`'s context-menu handler has nothing to inherit: it always sends a plain print (`preview: false, split: false, hide_bpm: false`).
 
@@ -115,10 +113,11 @@ Output filename: `{ARTIST} - {TITLE} {TRACK_NUM} [{LABEL}].{ext}`
 
 `BeatportMatcher().find_bpms(discogs_release)` returns `{track_idx: {"bpm": int, "duration_ms": int}}`.
 
-Three matchers tried in order:
+Two matchers tried in order:
 1. **CatnoMatcher** — searches `<catno> <artist>`, scores by `_catno_similarity` + `_title_similarity`
 2. **TitleMatcher** — searches `<title> <artist>`, same scoring
-3. **AnthropicMatcher** — collects up to 10 Beatport candidates across all query strategies, sends to Claude Haiku with the Discogs release metadata, asks it to pick the correct one
+
+There used to be a third, `AnthropicMatcher`, which sent up to 10 candidates to Claude Haiku. It was removed on 2026-12-10, along with every other LLM feature (see "Removed features"). Matches it made earlier remain in the `matches` cache.
 
 Year handling: beyond 3-year difference → hard reject. Within 3 years → multiply score by `0.85 ** year_diff`. This reflects digital releases appearing on Beatport later than vinyl Discogs dates.
 
@@ -180,12 +179,11 @@ TempoCNN readings live in the same row (`cnn_bpm`, `cnn_confidence`). NULL means
 | File | Format | Purpose |
 |------|--------|---------|
 | `~/.discogstool/discogs_auth` | `TOKEN\|SECRET` | Discogs OAuth tokens |
-| `~/.discogstool/beatport_auth.json` | JSON | Beatport + Anthropic credentials |
+| `~/.discogstool/beatport_auth.json` | JSON | Beatport credentials |
 | `~/.discogstool/discogs.db` | SQLite | Discogs release cache (7-day TTL, pickled) |
 | `~/.discogstool/beatport.db` | SQLite | Beatport release cache + match/nomatch + bpm_verified |
 | `~/.discogstool/beatport.log` | Rotating text | Debug log for every Beatport matching decision |
 | `~/.discogstool/label_config` | `key=value` | Printer address, model, default profile |
-| `~/.discogstool/find_config` | `key=value` | dt_find model override (`find_anthropic_model`) |
 
 ### beatport_auth.json keys
 
@@ -195,13 +193,11 @@ TempoCNN readings live in the same row (`cnn_bpm`, `cnn_confidence`). NULL means
   "password": "...",
   "access_token": "...",
   "refresh_token": "...",
-  "expires_at": 1234567890.0,
-  "anthropic_api_key": "sk-ant-...",
-  "anthropic_model": "claude-haiku-4-5-20251001"
+  "expires_at": 1234567890.0
 }
 ```
 
-`anthropic_api_key` also falls back to the `ANTHROPIC_API_KEY` environment variable.
+Older files may still hold `anthropic_api_key`/`anthropic_model`; nothing reads them now.
 
 ### beatport.db tables
 
@@ -218,7 +214,6 @@ TempoCNN readings live in the same row (`cnn_bpm`, `cnn_confidence`). NULL means
 |-----|------|-------|
 | Discogs | OAuth (consumer key hardcoded, user tokens in `discogs_auth`) | Rate-limited manually (1.1s delay) |
 | Beatport v4 | Username/password → OAuth access token (auto-refreshed) | Client ID scraped from `api.beatport.com/v4/docs/` HTML |
-| Anthropic | API key in `beatport_auth.json` or `ANTHROPIC_API_KEY` env var | Used by `AnthropicMatcher` (Beatport fallback) and `AnthropicBackend` (dt_find) |
 
 ---
 
@@ -252,11 +247,11 @@ pytest tests/test_beatport.py  # single module
 /tmp/dt39/bin/python -m pytest tests/
 ```
 
-On 3.9 urllib3 warns that the system `ssl` is LibreSSL 2.8.3. It is harmless: HTTPS to Discogs, Beatport and Anthropic all work. `requirements.txt` installs `standard-imghdr` only on 3.13+, because `imghdr` is still in the 3.9 standard library.
+On 3.9 urllib3 warns that the system `ssl` is LibreSSL 2.8.3. It is harmless: HTTPS to Discogs and Beatport works. `requirements.txt` installs `standard-imghdr` only on 3.13+, because `imghdr` is still in the 3.9 standard library.
 
 Tests must be run from a directory _above_ the project root (or with the project on `sys.path`) because the entry-point scripts have no `.py` extension. The `conftest.py` handles `sys.path` setup.
 
-All external APIs (Discogs, Beatport, Anthropic, ffmpeg, printer) are mocked. Tests use in-memory SQLite (`:memory:`) for cache tests. No network calls in the test suite.
+All external APIs (Discogs, Beatport, ffmpeg, printer) are mocked. Tests use in-memory SQLite (`:memory:`) for cache tests. No network calls in the test suite.
 
 That rule is enforced. `conftest.py`'s autouse `_no_network` patches `socket.getaddrinfo` and `socket.socket.connect`/`connect_ex`, so any non-loopback lookup or connection raises `NetworkBlocked`, whichever client made it. Lookups are blocked too, so a leak fails before a packet leaves the machine. `NetworkBlocked` is deliberately not an `OSError`. But much of the app catches *every* `Exception` around downloads, so raising alone isn't enough: each attempt is also recorded in `conftest.network_attempts`, and the test fails at teardown even if the code under test swallowed the error. Tests marked `integration` are exempt. Before the guard, a reordering during the TempoCNN work made `test_no_essentia_raises` fetch a real Beatport URL and the suite stayed green.
 
@@ -310,33 +305,19 @@ The item and the OAuth credentials must be created by hand once; see `docs/chrom
 
 **Important**: The `version` field in `ext/firefox/manifest.json` (and `ext/chrome/manifest.json`, which a test asserts stays in step) **must be incremented** whenever any extension file is changed (anything under `ext/`). AMO rejects re-signing with an already-used version number, so `sign_extension.sh` will fail with an error if you forget to bump it.
 
-### dt_find LLM backend
+### Removed features
 
-`dt_find` runs its Discogs search agent on Claude Haiku via the Anthropic API, using native tool use:
+All removed on 2026-12-10, unused for a long time and out of scope for the DMG app. They are in git history before that date:
 
-```bash
-./dt_find "the one with the triangle"
-./dt_find --model claude-haiku-4-5-20251001   # saved to find_config
-```
+- **`dt_find`**, which identified a record from a typed or spoken description with a Claude Haiku tool-use agent over Discogs search. Its local-LLM backend (OpenAI API to MLX/llama.cpp/vLLM) had already gone, and so had `beatport.py`'s Ollama `LLMMatcher`. Voice input had in fact never worked: it called `recognize_apple()`, which SpeechRecognition doesn't have.
+- **`AnthropicMatcher`**, the Claude fallback after the catno and title matchers.
+- **`util.resolve_anthropic_key()`**, the Anthropic status dot in the popup, and the `--setup` prompts for the key and model.
 
-Reads `anthropic_api_key` from `~/.discogstool/beatport_auth.json` or `ANTHROPIC_API_KEY` env var. An optional `find_anthropic_model` key in `find_config` overrides the default model (`claude-haiku-4-5-20251001`); `--model` writes that key.
-
-**Architecture**: `AnthropicBackend` is the only backend; `create_backend(config)` builds it from `find_config` and is what `main()` calls. `TOOLS` is written directly in Anthropic native format (`input_schema`, not `parameters`).
-
-There used to be a second backend, `LocalLLMBackend`, speaking the OpenAI API to a local server (MLX/llama.cpp/vLLM). It is gone, and with it:
-
-- the `LLMBackend` ABC, which existed only to hold two implementations,
-- `_openai_to_anthropic()` and the OpenAI-shaped `TOOLS`/`ANTHROPIC_TOOLS` pair — with one dialect left there is nothing to convert,
-- `_strip_think()`/`_extract_think()`, specific to reasoning-model `<think>` output,
-- the `backend`, `llm_url` and `llm_model` keys and the `--backend`/`--wintermute` flags. `--model` now means the Anthropic model.
-
-Stale `backend=local` / `llm_url` / `llm_model` lines in an existing `find_config` are simply ignored (pinned by a test) — no migration needed.
-
-Separately, `beatport.py` carried an `LLMMatcher` that posted to an Ollama endpoint (`llm_url` in `beatport_auth.json`). It was never in the default matcher chain — `[CatnoMatcher(), TitleMatcher(), AnthropicMatcher()]` — so it was dead code, and it was removed with the rest. The three JSON-parsing edge cases its tests uniquely covered moved onto `AnthropicMatcher._parse_response`, which shares the extraction logic.
+Leftover `~/.discogstool/find_config` files and Anthropic keys in `beatport_auth.json` are ignored.
 
 ### Beatport credential setup
 ```bash
-python3 beatport.py --setup      # interactive: username, password, Anthropic key
+python3 beatport.py --setup      # interactive: username, password
 python3 beatport.py --release 12345678          # test a lookup
 python3 beatport.py --release 12345678 --force  # bypass nomatch cache
 python3 beatport.py --release 12345678 --no-verify   # skip BPM verification
@@ -360,9 +341,7 @@ A Homebrew upgrade can strand one formula on another's old library: after `brew 
 
 ## Key Code Conventions
 
-**One tool dispatcher in `dt_find`**: `_dispatch_tool()` executes every tool call, separate from the wire-format handling in `AnthropicBackend.run_agent`. It was introduced when two backends each carried a copy of the same decisions; with one backend left it still keeps tool semantics out of the transport loop.
-
-**Shared helpers in `util.py`**: `load_kv_config`/`save_kv_config` own the `key=value` dotfile format used by `label_config` and `find_config` — dt_label, dt_find and dt_server previously each carried a byte-identical copy of the parser. Its quirks (last duplicate key wins, `#` only starts a comment at line start, split on first `=` only) are load-bearing for existing files and pinned by `tests/test_config_parsing.py`, which asserts every caller produces identical output. `resolve_anthropic_key()` is the single Anthropic key lookup (auth file, then `ANTHROPIC_API_KEY`); it replaced four copies.
+**Shared helpers in `util.py`**: `load_kv_config`/`save_kv_config` own the `key=value` dotfile format used by `label_config` — dt_label, dt_find (since removed) and dt_server previously each carried a byte-identical copy of the parser. Its quirks (last duplicate key wins, `#` only starts a comment at line start, split on first `=` only) are load-bearing for existing files and pinned by `tests/test_config_parsing.py`, which asserts every caller produces identical output.
 
 **Module paths are resolved per call, not at import**: `util.datadir()` and `beatport.auth_file()`/`cache_file()`/`log_file()` are functions. `beatport.CACHE_FILE` was also a default argument (`db_path: str = CACHE_FILE`), which evaluates at import no matter how lazy the constant is. Historical attribute names still resolve via module `__getattr__`.
 
@@ -487,7 +466,7 @@ collide; at most a line that used to wrap may now fit.
 
 ## Notable Quirks
 
-- **macOS-only features**: `install_server.sh` (launchd), `dt_find` speech recognition, Arial font paths. The rest works on Linux.
+- **macOS-only features**: `install_server.sh` (launchd), Arial font paths. The rest works on Linux.
 - **Font fallback is best-effort**: it can only pick from faces installed on the machine. A script with no installed font prints boxes plus a stderr warning rather than failing the job. Bold/condensed styles are not preserved when falling back — script fallback faces are regular weight only.
 - **Beatport client ID**: scraped from a docs page JS bundle via regex. If Beatport updates their page structure this will break; run `python3 beatport.py --setup` to force a re-auth which will re-scrape it.
 - **WAV regions**: Reaper writes track boundaries into the WAV `smpl` chunk as loop points. If region count doesn't match the Discogs tracklist, `dt_process` falls back to consecutive cue positions with a dynamic minimum-duration heuristic.
@@ -497,4 +476,3 @@ collide; at most a line that used to wrap may now fit.
 - **Discogs consumer keys**: the OAuth consumer key/secret are hardcoded public demo credentials. They are not secret.
 - **dt_server's worker thread starts in `main()`, not at import**: importing dt_server (as the test suite does) must not spawn a thread that races the caller for queued jobs or launches real dt_label subprocesses. Tests call `_execute_job` directly.
 - **Flask sorts JSON keys**, so `/progress` returns `stages` alphabetically rather than in pipeline order. The popup renders in DOM order and ignores this; the canonical order is also returned as a `stages` array.
-- **AnthropicMatcher validation**: the model's returned Beatport ID is validated against the candidate list presented in the prompt. IDs not in the list are silently discarded to prevent hallucination.

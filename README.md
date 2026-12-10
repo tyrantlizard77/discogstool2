@@ -497,7 +497,7 @@ The toolkit supports Python 3.9, the version macOS ships. If your venv uses a ne
 /tmp/dt39/bin/python -m pytest tests/
 ```
 
-The suite covers all modules (`util`, `database`, `libtags`, `client_interface`, `wavfile`, `beatport`) and all top-level scripts (`dt_find`, `dt_label`, `dt_process`, `dt_server`). Scripts without a `.py` extension are loaded as modules using `importlib.machinery.SourceFileLoader`. Network calls and filesystem side-effects are isolated with `unittest.mock` so no Discogs credentials or local files are needed to run the tests.
+The suite covers all modules (`util`, `database`, `libtags`, `client_interface`, `wavfile`, `beatport`) and all top-level scripts (`dt_bpm`, `dt_collection`, `dt_label`, `dt_process`, `dt_server`). Scripts without a `.py` extension are loaded as modules using `importlib.machinery.SourceFileLoader`. Network calls and filesystem side-effects are isolated with `unittest.mock` so no Discogs credentials or local files are needed to run the tests.
 
 ## License
 

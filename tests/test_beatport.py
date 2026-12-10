@@ -30,7 +30,6 @@ from beatport import (
     _strip_transient_keys,
     _title_similarity,
     _verify_bpms,
-    AnthropicMatcher,
     BeatportCache,
     BeatportMatcher,
     BPM_VERIFY_MIN_CONFIDENCE,
@@ -457,117 +456,17 @@ class TestBeatportCacheNomatch:
         cache.delete_nomatch("does-not-exist")  # should not raise
 
 
-# ─── AnthropicMatcher._parse_response ────────────────────────────────────────
+# ─── Matcher chain ─────────────────────────────────────────────────────────────
 
-class TestAnthropicMatcherParseResponse:
-    """The only LLM response parser left, after the Ollama-backed LLMMatcher
-    (dead code — never in the default matcher chain) was removed."""
+class TestMatcherChain:
+    def test_default_chain_is_catno_then_title(self):
+        """Matching is local scoring only.  An Anthropic (Claude) fallback
+        was removed 2026-12-10, unused for a long time."""
+        bm = BeatportMatcher(cache=_make_cache())
+        assert [m.name for m in bm._matchers] == ["catno", "title"]
 
-    def test_valid_match(self):
-        result = AnthropicMatcher._parse_response(
-            '{"beatport_id": "99887766", "confidence": 0.91}'
-        )
-        assert result == ("99887766", 0.91)
-
-    def test_null_id_returns_none_id(self):
-        result = AnthropicMatcher._parse_response(
-            '{"beatport_id": null, "confidence": 0.0}'
-        )
-        assert result == (None, 0.0)
-
-    def test_integer_id_stringified(self):
-        result = AnthropicMatcher._parse_response(
-            '{"beatport_id": 12345, "confidence": 0.88}'
-        )
-        assert result is not None
-        bid, _ = result
-        assert isinstance(bid, str)
-
-    def test_json_with_surrounding_prose(self):
-        result = AnthropicMatcher._parse_response(
-            'Based on the metadata I believe this matches:\n'
-            '{"beatport_id": "55", "confidence": 0.85}\n'
-        )
-        assert result is not None
-        assert result[0] == "55"
-
-    def test_no_json_returns_none(self):
-        assert AnthropicMatcher._parse_response("No match found.") is None
-
-    def test_malformed_json_returns_none(self):
-        assert AnthropicMatcher._parse_response("{bad json}") is None
-
-    def test_nested_json_does_not_break_parse(self):
-        # The old r'\{[^}]+\}' regex would fail on nested braces; raw_decode handles them.
-        result = AnthropicMatcher._parse_response(
-            '{"beatport_id": "77", "confidence": 0.95, "debug": {"reason": "catno match"}}'
-        )
-        assert result is not None
-        assert result[0] == "77"
-        assert result[1] == pytest.approx(0.95)
-
-    def test_missing_confidence_defaults_to_zero(self):
-        result = AnthropicMatcher._parse_response('{"beatport_id": "55"}')
-        assert result is not None
-        bid, conf = result
-        assert bid == "55"
-        assert conf == 0.0
-
-    def test_empty_string_returns_none(self):
-        assert AnthropicMatcher._parse_response("") is None
-
-    def test_confidence_type_coercion(self):
-        # confidence given as a string (edge case)
-        result = AnthropicMatcher._parse_response(
-            '{"beatport_id": "7", "confidence": "0.9"}'
-        )
-        assert result is not None
-        _, conf = result
-        assert isinstance(conf, float)
-        assert conf == pytest.approx(0.9)
-
-
-class TestAnthropicMatcherAvailability:
-    def test_unavailable_without_key(self):
-        matcher = AnthropicMatcher.__new__(AnthropicMatcher)
-        matcher._api_key = None
-        matcher._model = AnthropicMatcher._DEFAULT_MODEL
-        assert not matcher.is_available()
-
-    def test_available_with_key(self):
-        matcher = AnthropicMatcher.__new__(AnthropicMatcher)
-        matcher._api_key = "sk-ant-test"
-        matcher._model = AnthropicMatcher._DEFAULT_MODEL
-        assert matcher.is_available()
-
-    def test_returns_none_when_no_key(self):
-        """find_release should short-circuit and return (None, 0.0) without a key."""
-        matcher = AnthropicMatcher.__new__(AnthropicMatcher)
-        matcher._api_key = None
-        matcher._model = AnthropicMatcher._DEFAULT_MODEL
-        rel = _MockRelease([])
-        client = MagicMock()
-        bid, conf = matcher.find_release(rel, client)
-        assert bid is None
-        assert conf == 0.0
-        client.search_releases.assert_not_called()
-
-    def test_rejects_id_not_in_candidate_list(self):
-        """If the model hallucinates an ID not in the candidates, result is discarded."""
-        matcher = AnthropicMatcher.__new__(AnthropicMatcher)
-        matcher._api_key = "sk-ant-test"
-        matcher._model = AnthropicMatcher._DEFAULT_MODEL
-
-        rel = _MockRelease([_MockTrack("Track A")], catno="TEST001", year="2022")
-        client = MagicMock()
-        client.search_releases.return_value = [
-            {"id": 111, "catalog_number": "TEST001D", "name": "Test EP", "publish_date": "2022-01-01"},
-        ]
-
-        with patch.object(matcher, "_call_api", return_value='{"beatport_id": "9999999", "confidence": 0.95}'):
-            bid, conf = matcher.find_release(rel, client)
-
-        assert bid is None  # 9999999 was not in the candidate list
+    def test_no_llm_matcher_remains(self):
+        assert not hasattr(beatport, "AnthropicMatcher")
 
 
 # ─── _match_tracks ────────────────────────────────────────────────────────────

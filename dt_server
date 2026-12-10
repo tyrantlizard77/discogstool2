@@ -200,11 +200,10 @@ def preflight():
 @app.route("/status", methods=["GET"])
 def status():
     return jsonify({
-        "ok":        True,
-        "version":   "1.0",
-        "discogs":   _check_discogs(),
-        "beatport":  _check_beatport(),
-        "anthropic": _check_anthropic(),
+        "ok":       True,
+        "version":  "1.0",
+        "discogs":  _check_discogs(),
+        "beatport": _check_beatport(),
     })
 
 
@@ -244,20 +243,6 @@ def _do_check_beatport():
     import beatport
     beatport.get_client()
     return {"status": "ok"}
-
-
-def _check_anthropic():
-    """Check whether an Anthropic API key is configured."""
-    return _check_service(_do_check_anthropic)
-
-
-def _do_check_anthropic():
-    """One key covers both consumers — the Beatport matcher and dt_find's
-    record finder — so a single dot reports both."""
-    import util
-    if util.resolve_anthropic_key():
-        return {"status": "ok"}
-    return {"status": "error", "message": "no API key configured"}
 
 
 @app.route("/preview/<path:filename>", methods=["GET"])
