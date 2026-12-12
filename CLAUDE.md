@@ -322,6 +322,15 @@ All removed on 2026-12-10, unused for a long time and out of scope for the DMG a
 
 Leftover `~/.discogstool/find_config` files and Anthropic keys in `beatport_auth.json` are ignored.
 
+### Signing in without a terminal
+
+Both services can be set up in steps a web page can drive (the app's settings page will). The command-line flows are built on the same functions, and characterisation tests (`TestGetClientInstanceCharacterisation`, `TestSetupCredentialsCharacterisation`) pin that they behave as before.
+
+- **Discogs:** `client_interface.begin_authorization()` returns a `PendingAuthorization` (the link to send the user to, plus the OAuth request token and secret). `complete_authorization(pending, code)` exchanges the code, saves the tokens and drops the cached client. Nothing is stored between the two, so the caller holds `pending`, and step 2 works on a freshly built client in another request. A rejected or empty code raises `ClientException`.
+- **Beatport:** `update_credentials(username, password)` saves them (blank keeps the stored value, and the cached access token is dropped). `check_connection()` signs in and runs one search. `credential_status()` gives the username and whether a password is set, never the password.
+
+Both credential files are made 0600 **before** anything is written (`os.open` with 0600, then `fchmod` for a file that already existed). `beatport._save_auth` used to write first and chmod after.
+
 ### Beatport credential setup
 ```bash
 python3 beatport.py --setup      # interactive: username, password

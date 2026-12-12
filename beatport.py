@@ -848,10 +848,14 @@ def _load_auth() -> BeatportAuth | None:
 
 
 def _save_auth(data: BeatportAuth) -> None:
-    path = auth_file()
-    with open(path, "w") as f:
+    # Private before the password is written: a new file is created 0600, and
+    # an existing one is narrowed to 0600 (O_CREAT's mode only applies to new
+    # files) before it is truncated and rewritten.
+    fd = os.open(auth_file(), os.O_WRONLY | os.O_CREAT, 0o600)
+    os.fchmod(fd, 0o600)
+    os.ftruncate(fd, 0)
+    with os.fdopen(fd, "w") as f:
         json.dump(data, f, indent=2)
-    os.chmod(path, 0o600)
 
 
 def get_client() -> _BeatportClient:
@@ -2050,31 +2054,49 @@ class BeatportMatcher:
 # CLI
 # ══════════════════════════════════════════════════════════════════════════════
 
+def update_credentials(username: str | None = None, password: str | None = None) -> None:
+    """Save Beatport credentials.  A blank or None value keeps the stored one.
+
+    The cached access token is dropped so the next get_client() signs in with
+    them; other stored keys are kept."""
+    auth: BeatportAuth = _load_auth() or cast(BeatportAuth, {})
+    if username and username.strip():
+        auth["username"] = username.strip()
+    if password and password.strip():
+        auth["password"] = password.strip()
+    auth.pop("access_token", None)
+    auth.pop("expires_at", None)
+    _save_auth(auth)
+
+
+def check_connection() -> int:
+    """Sign in and run one search.  Returns the result count; raises
+    BeatportError if Beatport can't be reached or refuses the credentials."""
+    return len(get_client().search_releases("test", per_page=1))
+
+
+def credential_status() -> dict[str, str | bool]:
+    """What a settings page may show: the username and whether a password is
+    stored.  Never the password itself."""
+    auth = _load_auth() or cast(BeatportAuth, {})
+    return {"username": auth.get("username", ""),
+            "password_set": bool(auth.get("password"))}
+
+
 def _setup_credentials() -> None:
     """Interactive setup to store Beatport credentials."""
     print("Beatport credential setup")
     print("Credentials are stored in:", auth_file())
     print()
 
-    auth: BeatportAuth = _load_auth() or cast(BeatportAuth, {})
-    username = input(f"Beatport username [{auth.get('username', '')}]: ").strip()
-    if username:
-        auth["username"] = username
-    password = input("Beatport password (leave blank to keep existing): ").strip()
-    if password:
-        auth["password"] = password
-
-    # Clear cached token so it gets refreshed
-    auth.pop("access_token", None)
-    auth.pop("expires_at", None)
-
-    _save_auth(auth)
+    username = input(f"Beatport username [{credential_status()['username']}]: ")
+    password = input("Beatport password (leave blank to keep existing): ")
+    update_credentials(username, password)
     print("Saved. Testing connection...")
 
     try:
-        client = get_client()
-        results = client.search_releases("test", per_page=1)
-        print(f"Connection OK (got {len(results)} result(s))")
+        n = check_connection()
+        print(f"Connection OK (got {n} result(s))")
     except BeatportError as e:
         print(f"Connection failed: {e}")
         return

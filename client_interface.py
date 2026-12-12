@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import discogs_client
+import discogs_client.exceptions
 import util
 import os
 import pprint
@@ -15,7 +16,7 @@ import multiprocessing
 import threading
 import hashlib
 import io
-from typing import TypedDict, Union, cast
+from typing import NamedTuple, TypedDict, Union, cast
 from PIL import Image
 
 discogs_auth = util.userfile("discogs_auth")
@@ -128,12 +129,55 @@ def get_user_auth_tokens() -> tuple[str, str] | tuple[None, None]:
 
 
 def set_user_auth_tokens(token: str, secret: str) -> None:
-    # Open with O_CREAT|O_WRONLY and mode 0o600 so the file is never
-    # world-readable, even transiently.  This avoids a race between write
-    # and a subsequent chmod call.
-    fd = os.open(discogs_auth, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # Private before the tokens are written: a new file is created 0600, and
+    # an existing one is narrowed to 0600 (O_CREAT's mode only applies to new
+    # files) before it is truncated and rewritten.  Writing first and calling
+    # chmod after would leave a window where others could read them.
+    fd = os.open(discogs_auth, os.O_WRONLY | os.O_CREAT, 0o600)
+    os.fchmod(fd, 0o600)
+    os.ftruncate(fd, 0)
     with os.fdopen(fd, "w") as fp:
         fp.write("%s|%s" % (token, secret))
+
+
+class PendingAuthorization(NamedTuple):
+    """A Discogs sign-in waiting for its verification code."""
+    url: str        # where the user approves access and is shown the code
+    token: str      # OAuth request token and secret, needed to finish
+    secret: str
+
+
+def begin_authorization() -> PendingAuthorization:
+    """Step 1 of signing in to Discogs: get the link to send the user to.
+
+    Nothing is stored; the caller keeps the returned request token until
+    complete_authorization(), possibly across HTTP requests."""
+    c = discogs_client.Client(useragent, consumer_key, consumer_secret)
+    try:
+        token, secret, url = c.get_authorize_url()
+    except discogs_client.exceptions.DiscogsAPIError as e:
+        raise ClientException(f"Discogs refused to start sign-in: {e}") from e
+    return PendingAuthorization(url, token, secret)
+
+
+def complete_authorization(pending: PendingAuthorization, verifier: str) -> None:
+    """Step 2: exchange the verification code for access tokens and save them.
+
+    Works on a fresh client built from the request token, so it needn't run
+    in the process, or on the client, that began the sign-in."""
+    global cached_instance
+    verifier = verifier.strip()
+    if not verifier:
+        raise ClientException("Enter the verification code Discogs showed you")
+    c = discogs_client.Client(useragent, consumer_key, consumer_secret,
+                              pending.token, pending.secret)
+    try:
+        token, secret = c.get_access_token(verifier)
+    except discogs_client.exceptions.DiscogsAPIError as e:
+        raise ClientException(
+            "Discogs rejected the verification code; start sign-in again") from e
+    set_user_auth_tokens(token, secret)
+    cached_instance = None      # the next get_client_instance() uses the new tokens
 
 
 def get_client_instance() -> discogs_client.Client:
@@ -144,18 +188,14 @@ def get_client_instance() -> discogs_client.Client:
     token, secret = get_user_auth_tokens()
 
     if not token:
-        c = discogs_client.Client(useragent, consumer_key, consumer_secret)
+        # Command-line sign-in, on top of the same two steps a settings page uses.
+        pending = begin_authorization()
+        print(pending.url)
+        complete_authorization(pending, input("Verification code: "))
+        token, secret = get_user_auth_tokens()
 
-        access_token, access_secret, authorize_url = c.get_authorize_url()
-        print(authorize_url)
-
-        verifier = input("Verification code: ")
-
-        token, secret = c.get_access_token(verifier)
-        set_user_auth_tokens(token, secret)
-    else:
-        c = discogs_client.Client(useragent, consumer_key, consumer_secret,
-                                token, secret)
+    c = discogs_client.Client(useragent, consumer_key, consumer_secret,
+                              token, secret)
     cached_instance = c
     return c
 

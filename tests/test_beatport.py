@@ -2044,3 +2044,129 @@ class TestOriginalVersion:
     def test_other_versions_are_kept(self):
         assert _normalize_title("Seduction (Vinyl Version)") == "seduction vinyl version"
         assert _normalize_title("Track (Dub Version)") == "track dub version"
+
+
+# ─── credential setup ────────────────────────────────────────────────────────
+#
+# Characterisation first: what `beatport.py --setup` did before it was split
+# into update_credentials() and test_connection() for a settings page.
+
+import os as _os2  # noqa: E402
+
+
+@pytest.fixture
+def bp_auth(tmp_path, monkeypatch):
+    path = str(tmp_path / "beatport_auth.json")
+    monkeypatch.setattr(beatport, "auth_file", lambda: path)
+    return path
+
+
+def _stored(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def _ok_client(n=1):
+    client = MagicMock()
+    client.search_releases.return_value = [{}] * n
+    return client
+
+
+class TestSetupCredentialsCharacterisation:
+    def test_first_setup_saves_both(self, bp_auth, capsys):
+        with patch("builtins.input", side_effect=["dj", "pw"]), \
+             patch.object(beatport, "get_client", return_value=_ok_client()):
+            beatport._setup_credentials()
+        assert _stored(bp_auth) == {"username": "dj", "password": "pw"}
+        assert oct(_os2.stat(bp_auth).st_mode & 0o777) == "0o600"
+        out = capsys.readouterr().out
+        assert "Connection OK (got 1 result(s))" in out and "Setup complete." in out
+
+    def test_blank_answers_keep_existing_and_drop_the_token(self, bp_auth):
+        beatport._save_auth({"username": "dj", "password": "pw",
+                             "access_token": "t", "refresh_token": "r",
+                             "expires_at": 9e9, "anthropic_api_key": "old"})
+        with patch("builtins.input", side_effect=["", ""]), \
+             patch.object(beatport, "get_client", return_value=_ok_client()):
+            beatport._setup_credentials()
+        # access_token and expires_at go; refresh_token and unknown keys stay.
+        assert _stored(bp_auth) == {"username": "dj", "password": "pw",
+                                    "refresh_token": "r", "anthropic_api_key": "old"}
+
+    def test_new_password_replaces_old(self, bp_auth):
+        beatport._save_auth({"username": "dj", "password": "old"})
+        with patch("builtins.input", side_effect=["", "new"]), \
+             patch.object(beatport, "get_client", return_value=_ok_client()):
+            beatport._setup_credentials()
+        assert _stored(bp_auth)["password"] == "new"
+
+    def test_failed_connection_still_saves(self, bp_auth, capsys):
+        with patch("builtins.input", side_effect=["dj", "bad"]), \
+             patch.object(beatport, "get_client",
+                          side_effect=beatport.BeatportError("401 Unauthorized")):
+            beatport._setup_credentials()
+        assert _stored(bp_auth) == {"username": "dj", "password": "bad"}
+        out = capsys.readouterr().out
+        assert "Connection failed: 401 Unauthorized" in out
+        assert "Setup complete." not in out
+
+
+class TestCredentialSteps:
+    def test_update_merges_like_setup(self, bp_auth):
+        beatport._save_auth({"username": "dj", "password": "pw",
+                             "access_token": "t", "expires_at": 9e9,
+                             "refresh_token": "r"})
+        beatport.update_credentials(username="", password="new")
+        assert _stored(bp_auth) == {"username": "dj", "password": "new",
+                                    "refresh_token": "r"}
+
+    def test_update_trims_and_creates(self, bp_auth):
+        beatport.update_credentials(username=" dj ", password=" pw\n")
+        assert _stored(bp_auth) == {"username": "dj", "password": "pw"}
+
+    def test_check_connection_returns_result_count(self, bp_auth):
+        with patch.object(beatport, "get_client", return_value=_ok_client(3)):
+            assert beatport.check_connection() == 3
+
+    def test_check_connection_raises(self, bp_auth):
+        with patch.object(beatport, "get_client",
+                          side_effect=beatport.BeatportError("401")):
+            with pytest.raises(beatport.BeatportError, match="401"):
+                beatport.check_connection()
+
+    def test_status_never_reveals_the_password(self, bp_auth):
+        assert beatport.credential_status() == {"username": "", "password_set": False}
+        beatport.update_credentials(username="dj", password="hunter2")
+        status = beatport.credential_status()
+        assert status == {"username": "dj", "password_set": True}
+        assert "hunter2" not in json.dumps(status)
+
+
+class TestSaveAuthPermissions:
+    """The password must never sit in a file others can read, even briefly."""
+
+    def _mode_while_writing(self, path):
+        seen = []
+        real_dump = json.dump
+
+        def dump(obj, f, **kw):
+            seen.append(_os2.stat(path).st_mode & 0o777)
+            return real_dump(obj, f, **kw)
+
+        with patch.object(beatport.json, "dump", dump):
+            beatport._save_auth({"username": "dj", "password": "pw"})
+        return seen
+
+    def test_new_file_is_private_before_the_password_is_written(self, bp_auth):
+        old = _os2.umask(0o022)
+        try:
+            assert self._mode_while_writing(bp_auth) == [0o600]
+        finally:
+            _os2.umask(old)
+
+    def test_existing_readable_file_is_made_private_first(self, bp_auth):
+        with open(bp_auth, "w") as f:
+            f.write("{}")
+        _os2.chmod(bp_auth, 0o644)
+        assert self._mode_while_writing(bp_auth) == [0o600]
+        assert _os2.stat(bp_auth).st_mode & 0o777 == 0o600

@@ -928,3 +928,135 @@ class TestArtistIds:
     def test_unlinked_artists_omitted(self):
         data = _make_release_data(artists=[{"name": "No Id"}])
         assert make_release(data).getArtistIds() == set()
+
+
+# ─── Discogs OAuth ───────────────────────────────────────────────────────────
+#
+# Characterisation first: these record what get_client_instance() did before
+# the flow was split into begin_authorization()/complete_authorization(), so
+# the command-line sign-in is unchanged by the split.
+
+class _FakeClient:
+    """Stands in for discogs_client.Client; records how it was built and used."""
+    instances: list["_FakeClient"] = []
+
+    def __init__(self, user_agent, consumer_key=None, consumer_secret=None,
+                 token=None, secret=None):
+        self.args = (user_agent, consumer_key, consumer_secret, token, secret)
+        self.verifiers: list[str] = []
+        _FakeClient.instances.append(self)
+
+    def get_authorize_url(self, callback_url=None):
+        return ("req-token", "req-secret",
+                "https://discogs.com/oauth/authorize?oauth_token=req-token")
+
+    def get_access_token(self, verifier):
+        self.verifiers.append(verifier)
+        if verifier != "GOOD":
+            raise client_interface.discogs_client.exceptions.HTTPError(
+                "Invalid response from access token URL.", 401)
+        return ("user-token", "user-secret")
+
+
+@pytest.fixture
+def oauth(tmp_path, monkeypatch):
+    _FakeClient.instances = []
+    auth = str(tmp_path / "discogs_auth")
+    monkeypatch.setattr(client_interface, "discogs_auth", auth)
+    monkeypatch.setattr(client_interface, "cached_instance", None)
+    monkeypatch.setattr(client_interface.discogs_client, "Client", _FakeClient)
+    return auth
+
+
+class TestGetClientInstanceCharacterisation:
+    def test_first_run_prompts_and_saves_tokens(self, oauth, capsys):
+        with patch("builtins.input", return_value="GOOD") as prompt:
+            c = client_interface.get_client_instance()
+        prompt.assert_called_once_with("Verification code: ")
+        assert "https://discogs.com/oauth/authorize?oauth_token=req-token" in capsys.readouterr().out
+        assert any(i.verifiers == ["GOOD"] for i in _FakeClient.instances)
+        # Signed in with the new tokens.  Before the split this was the client
+        # that exchanged the code (get_access_token stores the tokens on it);
+        # now it is built from the saved ones.  Either way it holds them.
+        assert c.verifiers == ["GOOD"] or c.args[3:] == ("user-token", "user-secret")
+        assert open(oauth).read() == "user-token|user-secret"
+        assert oct(os.stat(oauth).st_mode & 0o777) == "0o600"
+
+    def test_stored_tokens_skip_the_prompt(self, oauth):
+        client_interface.set_user_auth_tokens("tok", "sec")
+        with patch("builtins.input", side_effect=AssertionError("prompted")):
+            c = client_interface.get_client_instance()
+        assert c.args == (client_interface.useragent, client_interface.consumer_key,
+                          client_interface.consumer_secret, "tok", "sec")
+
+    def test_instance_is_cached(self, oauth):
+        client_interface.set_user_auth_tokens("tok", "sec")
+        assert client_interface.get_client_instance() is client_interface.get_client_instance()
+        assert len(_FakeClient.instances) == 1
+
+
+class TestTwoStepAuthorization:
+    """A settings page signs in across two HTTP requests: one to get the link,
+    one to submit the code.  Nothing passes between them but the pending
+    request token, so complete_authorization() may run on a fresh client."""
+
+    def test_begin_returns_link_and_request_token(self, oauth):
+        pending = client_interface.begin_authorization()
+        assert pending.url == "https://discogs.com/oauth/authorize?oauth_token=req-token"
+        assert (pending.token, pending.secret) == ("req-token", "req-secret")
+        assert not os.path.exists(oauth)
+
+    def test_complete_saves_tokens_using_the_request_token(self, oauth):
+        pending = client_interface.begin_authorization()
+        client_interface.complete_authorization(pending, "GOOD")
+        finisher = _FakeClient.instances[-1]
+        assert finisher.args[3:] == ("req-token", "req-secret")
+        assert finisher.verifiers == ["GOOD"]
+        assert client_interface.get_user_auth_tokens() == ("user-token", "user-secret")
+
+    def test_pasted_code_is_trimmed(self, oauth):
+        pending = client_interface.begin_authorization()
+        client_interface.complete_authorization(pending, "  GOOD\n")
+        assert _FakeClient.instances[-1].verifiers == ["GOOD"]
+
+    def test_rejected_code_raises_and_saves_nothing(self, oauth):
+        pending = client_interface.begin_authorization()
+        with pytest.raises(client_interface.ClientException, match="verification code"):
+            client_interface.complete_authorization(pending, "WRONG")
+        assert not os.path.exists(oauth)
+
+    def test_empty_code_is_rejected_without_asking_discogs(self, oauth):
+        pending = client_interface.begin_authorization()
+        n = len(_FakeClient.instances)
+        with pytest.raises(client_interface.ClientException, match="verification code"):
+            client_interface.complete_authorization(pending, "   ")
+        assert len(_FakeClient.instances) == n
+
+    def test_begin_failure_raises_client_exception(self, oauth, monkeypatch):
+        def refuse(self, callback_url=None):
+            raise client_interface.discogs_client.exceptions.AuthorizationError(
+                "Could not get request token.", 401, b"")
+        monkeypatch.setattr(_FakeClient, "get_authorize_url", refuse)
+        with pytest.raises(client_interface.ClientException, match="Discogs"):
+            client_interface.begin_authorization()
+
+    def test_reconnecting_replaces_the_cached_client(self, oauth):
+        client_interface.set_user_auth_tokens("old", "old-secret")
+        old = client_interface.get_client_instance()
+        client_interface.complete_authorization(client_interface.begin_authorization(), "GOOD")
+        new = client_interface.get_client_instance()
+        assert new is not old
+        assert new.args[3:] == ("user-token", "user-secret")
+
+
+def test_token_file_already_readable_is_made_private(tmp_path, monkeypatch):
+    """O_CREAT's mode applies only to new files, so an existing token file
+    with loose permissions must be narrowed before the tokens are written."""
+    path = str(tmp_path / "discogs_auth")
+    with open(path, "w") as f:
+        f.write("old|old")
+    os.chmod(path, 0o644)
+    monkeypatch.setattr(client_interface, "discogs_auth", path)
+    client_interface.set_user_auth_tokens("tok", "sec")
+    assert os.stat(path).st_mode & 0o777 == 0o600
+    assert open(path).read() == "tok|sec"

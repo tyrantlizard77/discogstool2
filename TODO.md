@@ -7,6 +7,12 @@ and show the same test passing. Prefer real cached data (`tests/conftest.py`
 
 ## Bugs
 
+- [x] **The Beatport password file was briefly world-readable.** `_save_auth`
+  created `beatport_auth.json` with the default permissions, wrote the password,
+  and only then set 0600. The Discogs token writer created new files 0600 but left
+  an existing, looser file as it was. Both now make the file 0600 before writing.
+  Found 2026-12-11. Tests were red first (`TestSaveAuthPermissions`,
+  `test_token_file_already_readable_is_made_private`).
 - [x] **`normalize` failures passed silently.** `normalize` 0.7.7 exits 0 even
   when it can't read a file ("this is not a PCM WAV file"), so `dt_process` encoded
   the track un-normalised and reported nothing. Found 2026-12-10. `normalize_peak`
