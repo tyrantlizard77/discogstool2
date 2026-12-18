@@ -6,18 +6,9 @@
 # an extension hosted outside the Web Store — so an unlisted Web Store item is
 # the way to get a signed, self-installable, auto-updating extension on macOS.
 #
-# One-time setup (see docs/chrome-webstore-setup.md):
-#   1. $5 developer registration at chrome.google.com/webstore/devconsole
-#   2. Enable 2-step verification on the Google account (required to publish)
-#   3. Create the item ONCE by hand: upload a zip, fill in the Store listing and
-#      Privacy tabs, set Visibility = Unlisted, and publish it manually.
-#      The API cannot create an item, and it refuses to publish after a manual
-#      visibility change until you have published once with that visibility.
-#   4. Enable the Chrome Web Store API in a Google Cloud project, create an
-#      OAuth client, and get a refresh token for the
-#      https://www.googleapis.com/auth/chromewebstore scope.
-#
-# Credentials are stored in ~/.discogstool/cws_auth on first run.
+# One-time setup (docs/chrome-webstore-setup.md): ./prepare_chrome.sh makes
+# the zip, images and listing text for the first upload, which the API can't
+# do, and ./prepare_chrome.sh --credentials writes ~/.discogstool/cws_auth.
 #
 # Usage:
 #   ./publish_chrome.sh              # build, upload, publish
@@ -72,8 +63,9 @@ load_creds
 if [[ -z "${CWS_CLIENT_ID:-}"     || -z "${CWS_CLIENT_SECRET:-}" ||
       -z "${CWS_REFRESH_TOKEN:-}" || -z "${CWS_PUBLISHER_ID:-}"  ||
       -z "${CWS_ITEM_ID:-}" ]]; then
-    echo "Chrome Web Store credentials not found."
-    echo "See docs/chrome-webstore-setup.md for how to obtain each of these."
+    echo "Chrome Web Store credentials not found. The easy way to make them:"
+    echo "  ./prepare_chrome.sh --credentials"
+    echo "Or enter them by hand (docs/chrome-webstore-setup.md):"
     echo ""
     read -rp "OAuth client ID:      " CWS_CLIENT_ID
     read -rp "OAuth client secret:  " CWS_CLIENT_SECRET

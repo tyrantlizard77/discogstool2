@@ -461,11 +461,19 @@ The server port (default `5679`) is configurable in the popup footer and is save
 
 ### Regenerating icons
 
-If you modify `firefox-ext/make_icons.py`:
+The extension's icons are drawn with the app's, by `packaging/make_icons.py`, which writes `ext/shared/icons/` along with the app, DMG and menu-bar icons:
 
 ```bash
-.venv/bin/python3 firefox-ext/make_icons.py
+.venv/bin/python3 packaging/make_icons.py
 ```
+
+### Chrome Web Store
+
+```bash
+./prepare_chrome.sh          # dist/chrome-store/: zip, store images, listing.md
+```
+
+The first upload is made by hand in the dashboard (Google's API can't create an item), from what that writes. `docs/chrome-webstore-setup.md` has the steps; after them, `./publish_chrome.sh` releases new versions.
 
 ## Development
 

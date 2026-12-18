@@ -41,6 +41,7 @@ tests/                pytest suite (one file per module)
 install_server.sh     macOS launchd plist installer for dt_server
 sign_extension.sh     AMO signing for the Firefox build
 publish_chrome.sh     Chrome Web Store upload/publish (unlisted)
+prepare_chrome.sh     Chrome Web Store first upload: zip, store images, listing text, API sign-in
 docs/                 Chrome Web Store setup guide
 requirements.txt      Python dependencies
 Brewfile              Homebrew dependencies (`brew bundle`)
@@ -343,7 +344,12 @@ launchctl kickstart -k gui/$(id -u)/com.discogstool.server  # restart
 
 Chrome has no equivalent of AMO's unlisted signing — Linux is the only platform where Chrome installs extensions hosted outside the Web Store — so on macOS an **unlisted Web Store item** is the only route to a signed, auto-updating extension. Unlisted is not a review exemption: Public, Unlisted and Private all go through the same review.
 
-The item and the OAuth credentials must be created by hand once; see `docs/chrome-webstore-setup.md`. Two traps documented there are worth repeating: the API cannot create an item, and it refuses to publish after a manual visibility change until you have published once with that visibility — so the unlisted setting must be applied *and* published manually before the script will work.
+The item must be created by hand once, because the API can neither create an item nor set its listing; see `docs/chrome-webstore-setup.md`. `./prepare_chrome.sh` (`ext/chrome_store.py`) makes everything that takes in `dist/chrome-store/`: the zip, the store icon, two screenshots, both promo tiles and `listing.md` (every field, the privacy answers, a justification per permission). `TestPermissions` fails if the manifest gains or drops a permission without `PERMISSIONS` following, or gains a non-localhost host, which would make the "contacts no other server" answers false.
+
+- **Screenshots are real renders.** Headless Chrome (throwaway profile, background networking off) draws the built `popup.html` with `stub.js` loaded first, standing in for the extension APIs and dt_server, so the popup shows a print in progress. Beside it is a label `dt_label` draws from `SAMPLE_RELEASE`, a fictional release, so no real record is shown with BPMs nobody measured. A caption that doesn't fit stops the script rather than being clipped.
+- **`--credentials` replaces the OAuth Playground.** It needs a *Desktop app* client (a Web application client can't redirect to a loopback port; the JSON's `installed` key tells them apart). It signs in with PKCE and a `state` check on a `127.0.0.1` port, saves `cws_auth` 0600 before writing, merging with what's there, and checks the API can read the item. This path follows Google's installed-app flow, not the Web Store guide's Playground recipe.
+
+The other trap: the API refuses to publish after a manual visibility change until you have published once with that visibility, so the first publish (as unlisted) is by hand.
 
 `sign_extension.sh` and `publish_chrome.sh` both run `build_ext.sh` first, so a source change cannot be left out of a release. Credentials live in `~/.discogstool/amo_auth` and `~/.discogstool/cws_auth` (mode 600).
 
@@ -371,7 +377,7 @@ It needs only the Command Line Tools on an Apple Silicon Mac. The app is for **a
 
 - **Licences:** `Resources/licenses/` holds the licence texts of everything native (FFmpeg, normalize and FriBiDi from their tarballs, and python-build-standalone's `licenses/` for what it links statically, OpenSSL included, which only its *full* archive carries, hence the second pinned download), plus `NOTICES.txt`, filled in from `packaging/NOTICES.txt` and the pins. The Python packages keep theirs in their `.dist-info` folders. **About DiscogsTool…** opens it. NOTICES promises the FFmpeg, normalize and FriBiDi tarballs are attached to each GitHub release: attach them (`packaging/.cache/`) when publishing.
 
-- **Icons** come from `packaging/make_icons.py` (Pillow, `iconutil`, `tiffutil`), checked in like the extension's: `AppIcon.icns`, `VolumeIcon.icns` (the DMG's, via `.VolumeIcon.icns` plus the custom-icon Finder flag on a read-write image before compression) and `icons/menubar.tiff` (a black-on-transparent **template** with 1x and 2x images; `dt_app` shows it instead of "DT", falling back to the text if it's missing). **The app icon is opaque and fills its canvas.** macOS 26+ puts any app icon with transparency (the macOS 11 grid's margin, or only rounded corners: both tried) in a grey frame, as a pre-26 icon, and masks opaque full-bleed art to its own shape. The proper fix, an Icon Composer icon compiled by Xcode's `actool`, isn't possible with the Command Line Tools. The cost is a square icon on macOS 15. `TestIcons` pins the opacity: compositing with `paste()` had left the label's antialiased edge see-through, which was enough for the frame.
+- **Icons** come from `packaging/make_icons.py` (Pillow, `iconutil`, `tiffutil`), checked in: the extension's (`ext/shared/icons/`, the app's art rounded on transparency; from 48 px the tile is 96/128 with a faint glow, the store's rule for icons), `AppIcon.icns`, `VolumeIcon.icns` (the DMG's, via `.VolumeIcon.icns` plus the custom-icon Finder flag on a read-write image before compression) and `icons/menubar.tiff` (a black-on-transparent **template** with 1x and 2x images; `dt_app` shows it instead of "DT", falling back to the text if it's missing). **The app icon is opaque and fills its canvas.** macOS 26+ puts any app icon with transparency (the macOS 11 grid's margin, or only rounded corners: both tried) in a grey frame, as a pre-26 icon, and masks opaque full-bleed art to its own shape. The proper fix, an Icon Composer icon compiled by Xcode's `actool`, isn't possible with the Command Line Tools. The cost is a square icon on macOS 15. `TestIcons` pins the opacity: compositing with `paste()` had left the label's antialiased edge see-through, which was enough for the frame.
 
 Sizes (0.1.0): app 252 MB (onnxruntime 85, essentia 46), DMG 65 MB.
 

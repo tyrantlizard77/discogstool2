@@ -1,101 +1,77 @@
 # Chrome Web Store setup (one time)
 
-`publish_chrome.sh` automates upload and publish, but the item itself and the
-API credentials have to be created by hand first. This is that process.
-
 Chrome has no equivalent of AMO's unlisted signing: [Linux is the only platform
-where Chrome will install an extension hosted outside the Web
+where Chrome installs an extension hosted outside the Web
 Store](https://developer.chrome.com/docs/extensions/how-to/distribute/host-on-linux).
 On macOS an **unlisted** Web Store item is the only way to get a signed,
-self-installable, auto-updating extension.
+auto-updating extension. Unlisted still means [reviewed, like a public
+item](https://developer.chrome.com/docs/webstore/cws-dashboard-distribution);
+it just isn't in search.
 
-**Unlisted still means reviewed.** Google applies [the same review process to
-Public, Unlisted and Private
-items](https://developer.chrome.com/docs/webstore/cws-dashboard-distribution).
-Unlisted only means it isn't listed in search — anyone with the URL can install
-it.
+Google's API can upload and publish new versions, but it [cannot create an
+item or fill in its listing](https://developer.chrome.com/docs/webstore/using-api).
+So the first version goes up by hand. `prepare_chrome.sh` makes everything
+that takes.
 
----
-
-## 1. Developer account
-
-1. Go to the [Developer Dashboard](https://chrome.google.com/webstore/devconsole/).
-2. Pay the one-time **$5** registration fee.
-3. **Enable 2-step verification** on the Google account. Publishing is blocked
-   without it, and the error you get otherwise doesn't say so clearly.
-
-Note your **Publisher ID** from **Publisher → Settings**.
-
-## 2. Create the item by hand
-
-The API can update an existing item but cannot create one, so the first upload
-is manual.
+## 1. Prepare
 
 ```bash
-./build_ext.sh chrome
-cd chrome-ext && zip -r ../dist/first-upload.zip . -x '.*'
+./prepare_chrome.sh
 ```
 
-In the dashboard: **Add new item** → upload that zip. Then fill in:
+It builds the extension and writes `dist/chrome-store/`:
 
-- **Store listing** — name, description, at least one screenshot (1280×800 or
-  640×400), and a 128×128 icon.
-- **Privacy** — a single purpose description, and a justification for each
-  permission. For this extension:
+- the zip to upload;
+- the store icon (`icon-128.png`, the extension's own);
+- two 1280×800 screenshots: the real popup, rendered by headless Chrome, beside
+  a label dt_label drew from sample data;
+- the small (440×280) and marquee (1400×560) promo tiles;
+- `listing.md`, with every field's text, the privacy answers, and a
+  justification for each permission. It fails if the manifest asks for a
+  permission that has none.
 
-  | Permission | Justification |
-  |---|---|
-  | `host_permissions` on localhost | Sends print jobs to `dt_server`, which runs on the user's own machine. No remote server is contacted. |
-  | `activeTab` / `tabs` | Reads the Discogs release ID from the current tab's URL. |
-  | `contextMenus` | Adds a "Print Label" item to Discogs release links. |
-  | `notifications` | Reports print failures. |
-  | `storage` | Persists the server port and label preferences locally. |
-  | `alarms` | Refreshes the toolbar badge while a print job is queued. |
+## 2. Upload by hand
 
-  Declare that no user data is collected or transmitted — the extension only
-  talks to `http://localhost`.
+In the [Developer Dashboard](https://chrome.google.com/webstore/devconsole/):
 
-- **Distribution** — set **Visibility: Unlisted**.
+1. First time only: register (a one-off fee) and turn on **2-Step
+   Verification** for the Google account. Publishing is blocked without it,
+   and the error doesn't say so clearly.
+2. **Add new item** and upload the zip.
+3. Fill in **Store listing**, **Privacy** and **Distribution** from
+   `listing.md`, with the images from the same folder. Visibility:
+   **Unlisted**.
+4. **Submit for review.** This first publish by hand matters: the API [refuses
+   to publish after a visibility change until you have published once with
+   that visibility](https://developer.chrome.com/docs/webstore/using-api).
 
-Then **publish it manually, once.** This matters: the API [refuses to publish
-after a manual visibility change until you have published once with that
-visibility](https://developer.chrome.com/docs/webstore/using-api). Skip this and
-`publish_chrome.sh` fails in a way that doesn't obviously point at the cause.
-
-Note the **Item ID** from the item's dashboard URL.
-
-## 3. API credentials
-
-1. [Google Cloud Console](https://console.developers.google.com) → create or
-   select a project.
-2. Search for and enable the **Chrome Web Store API**.
-3. **OAuth consent screen** → External → fill in app name, support email and
-   developer contact → add your own address under **Test users**.
-4. **Credentials** → Create credentials → **OAuth client ID** → *Web
-   application* → add `https://developers.google.com/oauthplayground` as an
-   authorised redirect URI. Keep the client ID and secret.
-5. Open the [OAuth Playground](https://developers.google.com/oauthplayground):
-   - Settings (gear) → **Use your own OAuth credentials** → paste ID and secret.
-   - In "Input your own scopes" enter
-     `https://www.googleapis.com/auth/chromewebstore`.
-   - **Authorize APIs**, sign in with the account that *owns the Web Store
-     item* — this can differ from the account that owns the Cloud project.
-   - **Exchange authorization code for tokens** → copy the **refresh token**.
-
-> If the OAuth consent screen is left in **Testing** mode, refresh tokens expire
-> after 7 days and publishing starts failing with an opaque auth error. Publish
-> the consent screen (or accept re-issuing the token weekly).
-
-## 4. First run
+## 3. API access for publish_chrome.sh
 
 ```bash
-./publish_chrome.sh
+./prepare_chrome.sh --credentials
 ```
 
-It prompts for the client ID, client secret, refresh token, publisher ID and
-item ID, then saves them to `~/.discogstool/cws_auth` with mode 600.
+prints what to set up in [Google Cloud](https://console.cloud.google.com),
+signed in as the account that owns the item:
 
----
+1. A project with the **Chrome Web Store API** enabled.
+2. **Google Auth Platform**: Branding (app name, your email); Audience:
+   External, with yourself as a test user, then **Publish app**. While it is in
+   Testing, sign-ins expire after 7 days and publishing fails with an unclear
+   auth error.
+3. **Clients > Create client**, type **Desktop app**. Download its JSON.
+
+Then:
+
+```bash
+./prepare_chrome.sh --credentials ~/Downloads/client_secret_….json
+```
+
+It opens Google's sign-in in your browser and receives the answer on a
+loopback port (no OAuth Playground, no redirect URI to register). Then it asks
+for the publisher ID (dashboard: Publisher > Settings) and the item ID (paste
+the item's dashboard address), saves `~/.discogstool/cws_auth` (mode 600), and
+checks the API can read the item.
 
 ## Routine releases
 
@@ -106,13 +82,15 @@ item ID, then saves them to `~/.discogstool/cws_auth` with mode 600.
 ./publish_chrome.sh --upload # upload without submitting
 ```
 
-A test asserts the two manifests keep the same version, so they can't drift.
+A test keeps the two manifests' versions equal.
 
 **Gotchas**
 
 - Re-using a version number is rejected. Bump it first.
-- Review takes anywhere from minutes to several days; the extension is not
-  installable until it passes.
-- Localhost host permissions sometimes attract reviewer questions. The
-  justification above — a local helper process, nothing sent off-machine — is
-  the honest answer.
+- Review takes from minutes to several days; a version isn't installable until
+  it passes.
+- Localhost host permissions sometimes draw reviewer questions. The
+  justification in `listing.md` (a helper program on the same computer,
+  nothing sent anywhere else) is the honest answer.
+- A refresh token is revoked after six months unused. Run
+  `./prepare_chrome.sh --credentials FILE` again.

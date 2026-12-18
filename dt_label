@@ -1137,7 +1137,8 @@ def render_labels_for_release(release, args, profile, bpms=None):
     """Return [(filename_suffix, PIL.Image), …] for all labels to produce.
 
     Args:
-        bpms: {global_track_idx: bpm_int} from BeatportMatcher, or None.
+        bpms: {global_track_idx: {"bpm": int, "duration_ms": int}} from
+              BeatportMatcher.find_bpms, or None.
     """
     is_compilation = release.isCompilation()
     discs          = group_tracks_by_disc(release)

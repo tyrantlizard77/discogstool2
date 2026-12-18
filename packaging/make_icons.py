@@ -9,9 +9,13 @@ Writes, from code alone (Pillow, iconutil, tiffutil):
   icons/menubar.tiff       the menu-bar icon: a template image (black on
                            transparent, which macOS tints for light and dark
                            menu bars), 20 pt with 1x and 2x representations
+  ext/shared/icons/icon-{16,32,48,96,128}.png
+                           the browser extension's icons, which are also the
+                           Chrome Web Store's (extension_icon)
 
 The app icon is a record on a dark tile with a printed sleeve label in
-front, in the browser extension's colours (ext/shared/make_icons.py).
+front, in dt_label's orange.  prepare_chrome.sh draws the store's promo
+tiles from the same art (promo_tile).
 
 Why two: macOS 26 and later shrink an app icon with any transparency (the
 grid's margin, or only rounded corners) into a grey frame, as a pre-26
@@ -229,6 +233,54 @@ def menubar_icon(px: int) -> Image.Image:
     return img
 
 
+def _rounded(img: Image.Image, frac: float) -> Image.Image:
+    """img with its corners rounded to frac of its width (antialiased)."""
+    w = img.width
+    mask = Image.new("L", (w * SS, w * SS), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, w * SS - 1, w * SS - 1], frac * w * SS, fill=255)
+    out = img.copy()
+    out.putalpha(ImageChops.multiply(img.getchannel("A"), mask.resize((w, w), Image.LANCZOS)))
+    return out
+
+
+def extension_icon(px: int) -> Image.Image:
+    """The browser extension's icon: the app's tile, rounded, on transparency.
+
+    From 48 px up the tile is 3/4 of the canvas, as the Chrome Web Store asks
+    (96 px of artwork inside 128, 16 px of transparent padding), with a faint
+    light glow because the tile is dark (also the store's advice).  The 16
+    and 32 px toolbar sizes fill the canvas: padding there only shrinks it.
+    """
+    if px <= 32:
+        return _rounded(app_icon(px, full_bleed=True), 0.2)
+    art = round(px * 0.75)
+    pad = (px - art) // 2
+    img = Image.new("RGBA", (px, px), (0, 0, 0, 0))
+    glow = Image.new("L", (px, px), 0)
+    ImageDraw.Draw(glow).rounded_rectangle([pad, pad, pad + art - 1, pad + art - 1],
+                                           art * 0.22, fill=90)
+    glow = glow.filter(ImageFilter.GaussianBlur(px / 40))
+    img.paste((255, 255, 255, 255), (0, 0), glow)
+    img.alpha_composite(_rounded(app_icon(art, full_bleed=True), 0.22), (pad, pad))
+    return img
+
+
+def promo_tile(width: int, height: int) -> Image.Image:
+    """A Chrome Web Store promo tile: the app's tile, with its shadow, on
+    saturated orange, filling the whole region and with no text (the store's
+    advice for tiles).  RGB: the tiles take no transparency."""
+    bg = _vertical_gradient((width, height), (232, 150, 84), (176, 92, 40)).convert("RGBA")
+    side = round(height * 0.78)
+    art = _rounded(app_icon(side, full_bleed=True), 0.22)
+    x, y = (width - side) // 2, (height - side) // 2
+    shadow = Image.new("L", (width, height), 0)
+    ImageDraw.Draw(shadow).rounded_rectangle([x, y + side // 40, x + side, y + side + side // 40],
+                                             side * 0.22, fill=120)
+    bg.paste((60, 24, 0, 255), (0, 0), shadow.filter(ImageFilter.GaussianBlur(side / 30)))
+    bg.alpha_composite(art, (x, y))
+    return bg.convert("RGB")
+
+
 def _icns(out: str, draw, work: str) -> None:
     """Every size macOS asks for, the small ones drawn simplified."""
     iconset = os.path.join(work, os.path.basename(out).replace(".icns", ".iconset"))
@@ -258,6 +310,11 @@ def main() -> None:
         subprocess.run(["tiffutil", "-cathidpicheck", one, two, "-out", tiff],
                        check=True, capture_output=True)
         print(f"  {tiff}")
+        ext = os.path.join(ROOT, "ext", "shared", "icons")
+        for px in (16, 32, 48, 96, 128):
+            path = os.path.join(ext, f"icon-{px}.png")
+            extension_icon(px).save(path)
+            print(f"  {path}")
         if len(sys.argv) > 1:                     # a preview directory
             app_icon(1024, full_bleed=True).save(os.path.join(sys.argv[1], "AppIcon-1024.png"))
             app_icon(1024).save(os.path.join(sys.argv[1], "VolumeIcon-1024.png"))
