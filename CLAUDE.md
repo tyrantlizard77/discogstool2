@@ -18,12 +18,14 @@ A Python toolkit for digitising vinyl records and managing a Discogs collection.
 ## Repository Layout
 
 ```
+dt_app             Menu-bar app (rumps): runs dt_server, Settings, login item, CLI tools
 dt_server          Flask HTTP bridge (localhost:5679) for the browser extensions
 settings.html      dt_server's settings page (Discogs, Beatport, printer)
 dt_process         Audio processing pipeline (split → normalise → convert → tag)
 dt_label           Label renderer + printer
 dt_collection      Collection scanner and metadata update tool
 
+app_core.py           dt_app's logic, free of AppKit (supervisor, login item, CLI links, updates)
 client_interface.py   Discogs API wrapper (OAuth, release/track objects)
 beatport.py           Beatport BPM lookup (matching, caching, BPM analysis)
 database.py           Discogs response cache (SQLite + pickle)
@@ -76,6 +78,21 @@ The API never returns the Beatport password (`credential_status()`), or the Disc
 The extension popup calls `http://localhost:5679/status` (health) and `POST /print` (release_id, profile, preview, split, discs). The server delegates to `dt_label` as a subprocess, serves preview PNGs from a temp dir, and reports Discogs/Beatport credential status in the `/status` response. The popup footer displays two connection dots: Discogs and Beatport. (An Anthropic dot went with the LLM features, below.) `tests/test_dt_server.py` pins the `/status` service key set.
 
 **Popup settings are split by lifetime.** The port and the label profile persist in `storage.local`; the three option checkboxes (split by disc, hide BPM, preview only) do not. They start cleared each time the popup opens and `clearOptions()` resets them — along with the discs field — once a real print is enqueued. A preview deliberately does *not* clear them, because previews come in runs and re-ticking the same boxes to re-render the same label is worse than the risk it avoids. This also means `background.js`'s context-menu handler has nothing to inherit: it always sends a plain print (`preview: false, split: false, hide_bpm: false`).
+
+### Menu-bar app (dt_app)
+
+`dt_app` is the app's main program: a `rumps` menu (macOS only; `requirements.txt` installs it only on darwin) over `app_core.py`, which holds every decision that can be made without AppKit and is what `tests/test_app_core.py` tests. `tests/test_dt_app.py` builds the menu with `start=False` and drives the callbacks with `rumps.alert` and `open` patched.
+
+- **`ServerSupervisor`** runs `dt_server` as a child process, with output appended to `~/Library/Logs/DiscogsTool/server.log`. A crash is restarted; `MAX_RESTARTS` crashes within `RESTART_WINDOW_S` and it gives up, and the menu says so, rather than spinning. It makes the settings token and passes it as `DT_SETTINGS_TOKEN`, so Settings… opens the tokened page directly.
+- **`DT_PARENT_PID`**: `dt_server` started by the app exits when its parent is gone (`_watch_parent`), so a crashed or killed app never leaves a server holding the port.
+- **AppKit stays on the main thread.** Status polls (every 30 s, `/status`) and update checks run on worker threads and post results to `_inbox`, which the 3 s supervision timer drains.
+- **The old `install_server.sh` agent** (`com.discogstool.server`) runs a source checkout's `dt_server` on the same port. At launch the app offers to remove it (`launchctl bootout` + delete the plist); settings and caches are kept. If the port is still taken it reports that instead of fighting for it.
+- **Start at Login** writes `~/Library/LaunchAgents/com.discogstool.app.plist`, which runs `open -a <app>`, with no `KeepAlive`, so quitting stays quit.
+- **Install Command-Line Tools** links `dt_label`, `dt_process`, `dt_collection` and `dt_bpm` to the app's launcher, which dispatches on the name it was run by. It goes to `/usr/local/bin` through an administrator prompt (`admin_link_command`, paths shell- and AppleScript-quoted), or to `~/.local/bin` if that is declined. It replaces links to any DiscogsTool launcher, but never someone else's file or link (such as one into a source checkout), and lists those as conflicts.
+- **Check for Updates** reads GitHub's latest release for `GITHUB_REPO` (public) and compares plain `vX.Y.Z` tags with `APP_VERSION`; drafts and pre-releases are ignored. It only opens the release page; nothing installs itself.
+- **Start at Login** and **Install Command-Line Tools** need `DT_APP_BUNDLE`, which the bundle's launcher sets. Run from a checkout (`.venv/bin/python dt_app --port 5691`), they are disabled.
+
+`/status` reports an unconfigured Beatport as an error whose message suggests `beatport.py --setup`. The menu shows it as a neutral "Beatport not set up", since that hint means nothing to an app user.
 
 ### Job queue and progress reporting
 

@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""dt_app — the DiscogsTool menu-bar app.
+
+Runs dt_server as a supervised child process and gives it a menu: connection
+status, Settings, Start at Login, command-line tools, the log, the browser
+extension and update checks.  The logic is in app_core (tested); this file is
+only the rumps menu over it.
+
+In the app bundle the launcher sets DT_APP_BUNDLE to the .app's path.  Run
+from a source checkout it still works, without the items that need a bundle
+(Start at Login, Install Command-Line Tools).
+"""
+
+from __future__ import annotations
+
+import os
+import queue
+import subprocess
+import sys
+import threading
+import urllib.request
+import json
+
+import rumps
+
+import app_core
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+STATUS_POLL_S = 30
+SUPERVISE_S = 3
+
+
+def _open(*args: str) -> None:
+    subprocess.run(["/usr/bin/open", *args], check=False)
+
+
+class DiscogsToolApp(rumps.App):
+    def __init__(self, bundle: str | None = None, port: int = app_core.DEFAULT_PORT,
+                 start: bool = True) -> None:
+        super().__init__(app_core.APP_NAME, title="DT", quit_button=None)
+        self.bundle = bundle
+        self.port = port
+        self.log_path = os.path.join(app_core.log_dir(), "server.log")
+        self.server = app_core.ServerSupervisor(
+            sys.executable, os.path.join(SCRIPT_DIR, "dt_server"), port, self.log_path)
+        self._inbox: queue.Queue = queue.Queue()     # results from worker threads
+        self._problem: str | None = None              # why the server isn't running
+
+        self.discogs_item = rumps.MenuItem("Discogs …")
+        self.beatport_item = rumps.MenuItem("Beatport …")
+        self.login_item = rumps.MenuItem("Start at Login", callback=self.toggle_login)
+        self.login_item.state = app_core.start_at_login_enabled()
+        cli = rumps.MenuItem("Install Command-Line Tools…", callback=self.install_cli)
+        if not bundle:
+            self.login_item.set_callback(None)
+            cli.set_callback(None)
+        self.menu = [
+            self.discogs_item, self.beatport_item, None,
+            rumps.MenuItem("Settings…", callback=self.open_settings), None,
+            self.login_item, cli,
+            rumps.MenuItem("Open Log", callback=self.open_log),
+            rumps.MenuItem("Get the Browser Extension…", callback=self.get_extension),
+            rumps.MenuItem("Check for Updates…", callback=self.check_updates), None,
+            rumps.MenuItem(f"Quit {app_core.APP_NAME}", callback=self.quit),
+        ]
+        self._show_status(None)
+        if start:
+            self._start_server()
+            rumps.Timer(self._tick, SUPERVISE_S).start()
+            rumps.Timer(lambda _: self._poll_status(), STATUS_POLL_S).start()
+
+    # ── server ────────────────────────────────────────────────────────────────
+
+    def _start_server(self) -> None:
+        if app_core.old_server_agent_installed():
+            answer = rumps.alert(
+                "An older DiscogsTool server is installed",
+                "It was set up with install_server.sh and uses the same port, so "
+                "DiscogsTool can't run its own beside it. Remove the old one? Your "
+                "settings and caches are kept.",
+                ok="Remove It", cancel="Keep It")
+            if answer == 1:
+                app_core.remove_old_server_agent()
+        if app_core.port_in_use(self.port):
+            self._problem = f"Port {self.port} is in use by another program"
+            self._show_status(None)
+            return
+        self.server.start()
+        threading.Timer(2.0, self._poll_status).start()
+
+    def _tick(self, _timer) -> None:
+        state = self.server.check()
+        if state == "failed" and not self._problem:
+            self._problem = "The server keeps stopping; see Open Log"
+            self._show_status(None)
+        if state == "restarted":
+            threading.Timer(2.0, self._poll_status).start()
+        while True:
+            try:
+                kind, payload = self._inbox.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "status":
+                self._show_status(payload)
+            elif kind == "update":
+                self._show_update(payload)
+
+    def _poll_status(self) -> None:
+        """Worker thread: ask dt_server, hand the answer to the main thread."""
+        try:
+            with urllib.request.urlopen(f"http://localhost:{self.port}/status",
+                                        timeout=20) as r:
+                status = json.loads(r.read().decode("utf-8"))
+        except Exception:
+            status = None
+        self._inbox.put(("status", status))
+
+    def _show_status(self, status) -> None:
+        if self._problem:
+            lines = [f"🔴 {self._problem}", ""]
+        else:
+            lines = app_core.status_lines(status) + [""]
+        self.discogs_item.title, self.beatport_item.title = lines[0], lines[1] or " "
+
+    # ── menu actions ──────────────────────────────────────────────────────────
+
+    def open_settings(self, _item) -> None:
+        if self._problem:
+            rumps.alert("DiscogsTool's server isn't running", self._problem)
+            return
+        _open(self.server.settings_url)
+
+    def toggle_login(self, item) -> None:
+        app_core.set_start_at_login(not item.state, self.bundle)
+        item.state = app_core.start_at_login_enabled()
+
+    def install_cli(self, _item) -> None:
+        launcher = os.path.join(self.bundle, "Contents", "MacOS", app_core.LAUNCHER_NAME)
+        dest = "/usr/local/bin"
+        plan = app_core.plan_cli_links(dest)
+        if os.access(dest, os.W_OK):
+            app_core.install_cli_links(dest, launcher)
+            ok = True
+        else:
+            ok = subprocess.run(app_core.admin_link_command(dest, launcher, plan.linked),
+                                capture_output=True).returncode == 0
+        if not ok:                       # admin prompt cancelled: this user only
+            dest = os.path.expanduser("~/.local/bin")
+            plan = app_core.install_cli_links(dest, launcher)
+        message = f"Installed {', '.join(plan.linked)} in {dest}."
+        if plan.conflicts:
+            message += ("\n\nLeft alone, because something else is already there:\n"
+                        + "\n".join(plan.conflicts))
+        if not app_core.on_path(dest):
+            message += f"\n\nAdd {dest} to your PATH to run them by name."
+        rumps.alert("Command-line tools", message)
+
+    def open_log(self, _item) -> None:
+        os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
+        open(self.log_path, "a").close()
+        _open("-a", "Console", self.log_path)
+
+    def get_extension(self, _item) -> None:
+        if app_core.CHROME_STORE_URL:
+            answer = rumps.alert("Get the browser extension",
+                                 "Which browser do you use?",
+                                 ok="Chrome", cancel="Firefox")
+            _open(app_core.CHROME_STORE_URL if answer == 1 else app_core.RELEASES_URL)
+        else:
+            _open(app_core.RELEASES_URL)
+
+    def check_updates(self, _item) -> None:
+        def work():
+            try:
+                latest = app_core.fetch_latest_release()
+                self._inbox.put(("update", app_core.newer_release(app_core.APP_VERSION, latest)
+                                 or "current"))
+            except Exception as e:
+                self._inbox.put(("update", e))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_update(self, result) -> None:
+        if result == "current":
+            rumps.alert("You're up to date", f"{app_core.APP_NAME} {app_core.APP_VERSION} "
+                        "is the latest version.")
+        elif isinstance(result, Exception):
+            rumps.alert("Couldn't check for updates", str(result))
+        else:
+            version, url = result
+            if rumps.alert(f"{app_core.APP_NAME} {version} is available",
+                           f"You have {app_core.APP_VERSION}.",
+                           ok="Open Download Page", cancel="Later") == 1:
+                _open(url)
+
+    def quit(self, _item) -> None:
+        self.server.stop()
+        rumps.quit_application()
+
+
+def main() -> None:
+    import argparse
+    parser = argparse.ArgumentParser(description="DiscogsTool menu-bar app")
+    parser.add_argument("--port", type=int, default=app_core.DEFAULT_PORT,
+                        help=f"port for dt_server (default: {app_core.DEFAULT_PORT})")
+    args = parser.parse_args()
+    DiscogsToolApp(bundle=os.environ.get("DT_APP_BUNDLE") or None, port=args.port).run()
+
+
+if __name__ == "__main__":
+    main()

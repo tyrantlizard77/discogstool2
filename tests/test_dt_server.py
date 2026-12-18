@@ -807,3 +807,32 @@ class TestSettingsToken:
     def test_the_menu_app_can_supply_it(self, monkeypatch):
         self._start(monkeypatch, env_token="from-the-menu-app-0123456789abcdef")
         assert dt_server._settings_token == "from-the-menu-app-0123456789abcdef"
+
+
+class TestParentWatch:
+    """Started by the menu app, dt_server exits when the app goes, even if the
+    app crashed or was killed, so it never holds the port for a dead app."""
+
+    def test_exits_when_the_parent_changes(self):
+        ppids = iter([100, 100, 1])
+        exits = []
+        dt_server._watch_parent(100, getppid=lambda: next(ppids),
+                                exit=exits.append, sleep=lambda s: None)
+        assert exits == [0]
+
+    def test_started_only_with_a_parent_pid(self, monkeypatch):
+        monkeypatch.setattr(sys, "argv", ["dt_server"])
+        for env, expected in ((None, 0), ("4242", 1)):
+            if env is None:
+                monkeypatch.delenv("DT_PARENT_PID", raising=False)
+            else:
+                monkeypatch.setenv("DT_PARENT_PID", env)
+            with patch.object(dt_server, "start_worker"), \
+                 patch.object(dt_server.app, "run"), \
+                 patch.object(dt_server.threading, "Thread") as thread:
+                dt_server.main()
+            watchers = [c for c in thread.call_args_list
+                        if c.kwargs.get("target") is dt_server._watch_parent]
+            assert len(watchers) == expected
+            if expected:
+                assert watchers[0].kwargs["args"] == (4242,)

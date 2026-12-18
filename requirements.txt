@@ -11,3 +11,4 @@ requests
 qrcode
 essentia
 onnxruntime
+rumps; sys_platform == "darwin"

@@ -641,6 +641,17 @@ _SETTINGS_HTML = open(os.path.join(SCRIPT_DIR, "settings.html"), encoding="utf-8
 
 # ── Entry point ───────────────────────────────────────────────────────────────
 
+def _watch_parent(parent_pid, *, getppid=os.getppid, exit=os._exit, sleep=time.sleep):
+    """Exit once the process that started us is gone.
+
+    The menu app passes DT_PARENT_PID.  If it crashes or is killed, this
+    server is re-parented (to launchd) and would otherwise keep the port,
+    so the app's next launch couldn't start its own."""
+    while getppid() == parent_pid:
+        sleep(2)
+    exit(0)
+
+
 def _write_settings_url(port):
     """Save the settings address where only this user can read it."""
     import util
@@ -665,6 +676,11 @@ def main():
     global _settings_token
     _settings_token = os.environ.get("DT_SETTINGS_TOKEN") or secrets.token_urlsafe(32)
     url_file = _write_settings_url(args.port)
+
+    parent = os.environ.get("DT_PARENT_PID", "")
+    if parent.isdigit():
+        threading.Thread(target=_watch_parent, args=(int(parent),), daemon=True,
+                         name="parent-watch").start()
 
     start_worker()
 
