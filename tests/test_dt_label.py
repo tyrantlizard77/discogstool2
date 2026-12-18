@@ -8,8 +8,7 @@ Covers:
   - parse_release_id: integer and [rXXXXX] format parsing
   - read_id_file: URL mode and plain-ID mode
   - _layout_height: canvas height measured from a real layout pass
-  - _chunk_tracks: greedy packing of tracks onto labels by measured height,
-    for continuous and die-cut stock alike
+  - _chunk_tracks: greedy packing of tracks onto labels by measured height
   - credits: role policy, header-vs-row placement, group-aware wrapping, and
     what they do to the rendered layout
   - header: artist and title wrap instead of truncating
@@ -327,9 +326,9 @@ class TestConfig:
     def test_save_writes_key_value_pairs(self, tmp_path):
         fake_path = str(tmp_path / "label_config")
         with patch.object(dt_label.util, "userfile", return_value=fake_path):
-            save_config({"profile": "dk1247"})
+            save_config({"profile": "dk22243"})
         content = open(fake_path).read()
-        assert "profile=dk1247" in content
+        assert "profile=dk22243" in content
 
     def test_values_with_spaces_preserved(self, tmp_path):
         fake_path = str(tmp_path / "label_config")
@@ -498,9 +497,7 @@ class TestChunkContinuous:
 # ─── render_label ─────────────────────────────────────────────────────────────
 
 def _render_kwargs_for(release, tracks, profile, **kw):
-    """Continuous-profile render kwargs for a track list."""
-    if profile.get("feed") != "continuous":
-        return {}
+    """Render kwargs for a track list."""
     return {"height_px": _layout_height(release, tracks, profile,
                                         kw.get("is_compilation", False)),
             "notes_lines": profile.get("notes_lines", 3)}
@@ -575,18 +572,10 @@ class TestRenderLabel:
     def test_returns_pil_image(self):
         """render_label() returns a PIL Image object."""
         from PIL import Image as PILImage
-        profile = LABEL_PROFILES["dk1247"]
+        profile = LABEL_PROFILES["dk22243"]
         tracks = _make_render_tracks([("A", 2)])
         img = render_label(_fake_render_release(), tracks, profile, is_compilation=False)
         assert isinstance(img, PILImage.Image)
-
-    def test_dk1247_dimensions(self):
-        """dk1247 die-cut profile produces a 1200×1822 image."""
-        profile = LABEL_PROFILES["dk1247"]
-        tracks = _make_render_tracks([("A", 4)])
-        img = render_label(_fake_render_release(), tracks, profile, is_compilation=False)
-        assert img.width  == 1200
-        assert img.height == 1822
 
     def test_layout_height_matches_render(self):
         """_layout_height() returns the canvas height render_label() then uses."""
@@ -606,7 +595,7 @@ class TestRenderLabel:
         This previously only checked that render_label didn't raise, so it
         would have passed even if artist names were never drawn.
         """
-        profile = LABEL_PROFILES["dk1247"]
+        profile = LABEL_PROFILES["dk22243"]
         tracks = _make_render_tracks([("A", 3)])
         plain = render_label(_fake_render_release(), tracks, profile,
                              is_compilation=False)
@@ -616,7 +605,7 @@ class TestRenderLabel:
 
     def test_bpm_values_appear_in_label(self):
         """A supplied BPM must put ink in the BPM zone, not just avoid raising."""
-        profile = LABEL_PROFILES["dk1247"]
+        profile = LABEL_PROFILES["dk22243"]
         tracks = _make_render_tracks([("A", 2)])
         bpms = {0: {"bpm": 128, "duration_ms": 360000},
                 1: {"bpm": 132, "duration_ms": 420000}}
@@ -625,21 +614,6 @@ class TestRenderLabel:
         with_bpm = render_label(_fake_render_release(), tracks, profile,
                                 is_compilation=False, bpms=bpms)
         assert _ink(_bpm_zone(with_bpm, profile)) > _ink(_bpm_zone(without, profile))
-
-    def test_die_cut_does_not_wrap_tracks(self):
-        """Die-cut labels use truncation, not wrapping — canvas height is fixed."""
-        from PIL import Image as PILImage
-        profile = LABEL_PROFILES["dk1247"]
-        t = MagicMock()
-        t.__getitem__ = MagicMock(side_effect=lambda k: "A1" if k == "position" else "")
-        t.getArtist.return_value = "Artist"
-        t.getArtistCredit.return_value = "Artist"
-        t.getTitle.return_value = "A" * 120   # absurdly long title
-        t.getDuration.return_value = ""
-        tracks = [("A", 0, t)]
-        img = render_label(_fake_render_release(), tracks, profile, is_compilation=False)
-        # Canvas must still be the fixed die-cut height
-        assert img.height == profile["height_px"]
 
     def test_continuous_height_includes_qr_area(self):
         """notes_h must be large enough to fit the QR code with a safety buffer."""
@@ -1237,13 +1211,6 @@ class TestRenderedContent:
         # would be orders of magnitude denser, so compare against one.
         assert _ink(strip) < _ink(_qr_zone(img, self.PROFILE)) * 0.1
 
-    def test_die_cut_canvas_is_exactly_the_profile_size(self):
-        profile = LABEL_PROFILES["dk1247"]
-        img = render_label(_fake_render_release(),
-                           _make_render_tracks([("A", 3)]), profile, False)
-        assert (img.width, img.height) == (profile["width_px"], profile["height_px"])
-
-
 from PIL import Image as _PILImage
 
 
@@ -1626,7 +1593,6 @@ class TestCreditLayout:
     """Credits change row and header heights; the probe must see exactly that."""
 
     CONT  = LABEL_PROFILES["dk22243"]
-    DIE   = LABEL_PROFILES["dk1247"]
 
     def _with_row_credit(self, credit_names):
         data = _plain_release(2)
@@ -1642,12 +1608,6 @@ class TestCreditLayout:
         many = [f"Remixer With A Long Name {i}" for i in range(12)]
         base = _probe(make_release(_plain_release(2)))
         assert _probe(self._with_row_credit(many)) - base == 2 * _CREDIT_LINE_H
-
-    def test_die_cut_credits_are_one_line(self):
-        """Die-cut has a fixed canvas, so credits truncate like titles do."""
-        many = [f"Remixer With A Long Name {i}" for i in range(12)]
-        base = _probe(make_release(_plain_release(2)), self.DIE)
-        assert _probe(self._with_row_credit(many), self.DIE) - base == _CREDIT_LINE_H
 
     def test_release_credits_add_no_height(self):
         """Release credits used to add a header line; they no longer print."""
@@ -1729,8 +1689,7 @@ class TestCreditLayout:
         import logging
         caplog.set_level(logging.WARNING, logger=dt_label.log.name)
         args = argparse.Namespace(split=False)
-        for profile in (self.CONT, self.DIE):
-            dt_label.render_labels_for_release(cheap_and_deep, args, profile)
+        dt_label.render_labels_for_release(cheap_and_deep, args, self.CONT)
         assert "overruns the QR zone" not in caplog.text
 
 
@@ -1771,7 +1730,7 @@ class TestHeaderWrap:
             r = _fake_render_release()
             r.getArtist.return_value = artist
             r.getArtistCredit.return_value = artist
-            img = render_label(r, [], LABEL_PROFILES["dk1247"], False)
+            img = render_label(r, [], LABEL_PROFILES["dk22243"], False)
             M = self.PROFILE["margin_px"]
             # Second artist line; with a short artist this is the gap above
             # the title, which starts 70 px down.
@@ -1797,65 +1756,47 @@ class TestStripDisambig:
         assert dt_label._strip_disambig(name) == expected
 
 
-class TestChunkDieCut:
-    """Die-cut labels are packed by measured height, capped at max_tracks."""
+class TestChunkCredits:
+    """Credit lines make rows taller; chunking measures them."""
 
-    PROFILE = LABEL_PROFILES["dk1247"]
-
-    def _fits(self, chunks, release):
-        return all(
-            _layout_height(release, c, self.PROFILE, False, continuation=i > 0)
-            <= self.PROFILE["height_px"]
-            for i, c in enumerate(chunks))
-
-    def test_twelve_tracks_on_two_sides_is_still_one_label(self):
-        """Where the old count-based packing was safe, nothing changes."""
-        tracks = _make_tracks_with_sides([("A", 6), ("B", 6)])
-        chunks = _chunk_tracks(tracks, self.PROFILE, _height_release())
-        assert chunks == [tracks]
-
-    def test_four_sides_no_longer_overrun_the_qr(self):
-        """Twelve tracks over four sides: four side headers pushed the last row
-        into the QR under count-based packing (48 labels across a
-        1000-release collection overran like this)."""
-        tracks = _make_tracks_with_sides([("A", 3), ("B", 3), ("C", 3), ("D", 3)])
-        release = _height_release()
-        assert _layout_height(release, tracks, self.PROFILE, False) > self.PROFILE["height_px"]
-        chunks = _chunk_tracks(tracks, self.PROFILE, release)
-        assert len(chunks) == 2
-        assert self._fits(chunks, release)
-
-    def test_max_tracks_cap_still_applies(self):
-        tracks = _make_tracks_with_sides([("A", 30)], title="T")
-        chunks = _chunk_tracks(tracks, self.PROFILE, _height_release())
-        assert all(len(c) <= self.PROFILE["max_tracks"] for c in chunks)
-        assert [t for c in chunks for t in c] == tracks
+    PROFILE = LABEL_PROFILES["dk22243"]
 
     def test_credits_can_push_tracks_onto_a_continuation(self):
-        data = _plain_release(12)
-        for i, t in enumerate(data["tracklist"]):
-            t["extraartists"] = [{"name": f"Remixer {i}", "role": "Remix", "id": 500 + i}]
-        rel = make_release(data)
+        """A track count that fits one label bare, but not with a credit
+        under every track."""
+        def credited(n):
+            data = _plain_release(n)
+            for i, t in enumerate(data["tracklist"]):
+                t["extraartists"] = [{"name": f"Remixer {i}", "role": "Remix", "id": 500 + i}]
+            return make_release(data)
+
+        def bare_height(n):
+            rel = make_release(_plain_release(n))
+            return _layout_height(rel, _all_tracks(rel), self.PROFILE, False)
+
+        n = 1
+        while bare_height(n + 1) <= MAX_LABEL_HEIGHT_PX:
+            n += 1
+        plain, rel = make_release(_plain_release(n)), credited(n)
+        assert len(_chunk_tracks(_all_tracks(plain), self.PROFILE, plain)) == 1
         tracks = _all_tracks(rel)
-        plain = make_release(_plain_release(12))
-        assert len(_chunk_tracks(_all_tracks(plain), self.PROFILE, plain)) == 1, \
-            "without credits these twelve tracks fit one label"
         chunks = _chunk_tracks(tracks, self.PROFILE, rel)
         assert len(chunks) > 1
-        assert self._fits(chunks, rel)
+        assert all(_layout_height(rel, c, self.PROFILE, False, continuation=k > 0)
+                   <= MAX_LABEL_HEIGHT_PX for k, c in enumerate(chunks))
         assert [t for c in chunks for t in c] == tracks
 
 
 class TestSplitMode:
     """--split: one label per disc, with a continuation when a disc won't fit."""
 
-    DIE = LABEL_PROFILES["dk1247"]
+    CONT = LABEL_PROFILES["dk22243"]
 
     def _crowded_disc_release(self):
-        """Disc 1 is twelve credited tracks — too tall for one die-cut label."""
-        data = _plain_release(12)
+        """Disc 1 is sixty credited tracks — too tall for one label."""
+        data = _plain_release(60)
         for i, t in enumerate(data["tracklist"]):
-            t["position"] = f"{'AB'[i // 6]}{i % 6 + 1}"
+            t["position"] = f"{'AB'[i // 30]}{i % 30 + 1}"
             t["extraartists"] = [{"name": f"Remixer {i}", "role": "Remix", "id": 500 + i}]
         data["tracklist"].append({"position": "C1", "type_": "track", "duration": "",
                                   "title": "Disc Two"})
@@ -1865,7 +1806,7 @@ class TestSplitMode:
         import logging
         caplog.set_level(logging.WARNING, logger=dt_label.log.name)
         labels = dt_label.render_labels_for_release(
-            self._crowded_disc_release(), argparse.Namespace(split=True), self.DIE)
+            self._crowded_disc_release(), argparse.Namespace(split=True), self.CONT)
         suffixes = [s for s, _ in labels]
         assert suffixes[0] == "disc1" and "disc1_cont1" in suffixes
         assert suffixes[-1] == "disc2"
@@ -1875,21 +1816,32 @@ class TestSplitMode:
         """The "Disc N of M" line is 40 px.  Find a disc that fits without it
         but not with it: chunking must see the line and split, or the QR lands
         on the last row of a label that looked like it fit."""
-        H = self.DIE["height_px"]
-        for n in range(1, 13):
-            for c in range(n + 1):
-                data = _plain_release(n)
-                for i in range(c):
-                    data["tracklist"][i]["extraartists"] = [
-                        {"name": f"R{i}", "role": "Remix", "id": 700 + i}]
-                rel = make_release(data)
-                tracks = _all_tracks(rel)
-                if (_layout_height(rel, tracks, self.DIE, False) <= H
-                        < _layout_height(rel, tracks, self.DIE, False, disc_info=(1, 1))):
-                    assert len(_chunk_tracks(tracks, self.DIE, rel)) == 1
-                    chunks = _chunk_tracks(tracks, self.DIE, rel, disc_info=(1, 1))
+        H = MAX_LABEL_HEIGHT_PX
+
+        def disc(n, c):          # n tracks, the first c of them credited
+            data = _plain_release(n)
+            for i in range(c):
+                data["tracklist"][i]["extraartists"] = [
+                    {"name": f"R{i}", "role": "Remix", "id": 700 + i}]
+            return make_release(data)
+
+        def height(rel, **kw):
+            return _layout_height(rel, _all_tracks(rel), self.CONT, False, **kw)
+
+        n = 1                    # the most bare tracks one label holds
+        while height(disc(n + 1, 0)) <= H:
+            n += 1
+        for m in (n, n - 1, n - 2):
+            for c in range(m + 1):
+                rel = disc(m, c)
+                if height(rel) > H:
+                    break
+                if height(rel, disc_info=(1, 1)) > H:
+                    tracks = _all_tracks(rel)
+                    assert len(_chunk_tracks(tracks, self.CONT, rel)) == 1
+                    chunks = _chunk_tracks(tracks, self.CONT, rel, disc_info=(1, 1))
                     assert len(chunks) == 2
-                    assert _layout_height(rel, chunks[0], self.DIE, False,
+                    assert _layout_height(rel, chunks[0], self.CONT, False,
                                           disc_info=(1, 1)) <= H
                     return
         pytest.fail("no layout found where the disc line decides the fit")
@@ -2180,3 +2132,30 @@ class TestListProfilesJson:
         data = _list_json()
         assert data["models"] == [m.identifier for m in brother_ql.models.ALL_MODELS]
         assert data["default_model"] == dt_label.DEFAULT_MODEL in data["models"]
+
+
+class TestDroppedProfile:
+    """DK-1247 die-cut was dropped; a config that still names it must keep
+    printing on the default stock rather than crash."""
+
+    def test_dk1247_is_gone(self):
+        assert "dk1247" not in LABEL_PROFILES
+        assert set(LABEL_PROFILES) == {dt_label.DEFAULT_PROFILE}
+
+    def test_saved_dk1247_falls_back_to_the_default(self, capsys):
+        name, profile = dt_label._resolve_profile("dk1247")
+        assert (name, profile) == ("dk22243", LABEL_PROFILES["dk22243"])
+        assert "dk1247" in capsys.readouterr().err
+
+    def test_no_saved_profile_is_the_default_without_a_warning(self, capsys):
+        assert dt_label._resolve_profile(None)[0] == "dk22243"
+        assert capsys.readouterr().err == ""
+
+    def test_render_label_measures_its_own_height(self):
+        """With no fixed-size stock left, a caller that gives no height must
+        get a canvas sized to the content, as _layout_height measures it."""
+        release = _fake_render_release()
+        tracks = _make_render_tracks([("A", 3)])
+        profile = LABEL_PROFILES["dk22243"]
+        img = render_label(release, tracks, profile, False)
+        assert img.height == _layout_height(release, tracks, profile, False)

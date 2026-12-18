@@ -242,32 +242,47 @@ class TestPrintEndpoint:
         assert bad["state"] == "error"
         assert good["state"] == "done"
 
-    def test_profile_passed_to_dt_label(self, client):
+    def test_the_saved_profile_applies(self, client):
+        """The profile is dt_label's saved one (Settings).  /print used to
+        pass the popup's on every job, which also overwrote the saved one."""
         with patch.object(dt_server, "_run_dt_label", return_value=(0, "")) as mock_run:
-            with dt_server.app.app_context():
-                dt_server._queue_print("12345", "dk22243")
-            job = _drain_one()
-            dt_server._execute_job(job)
-        assert "dk22243" in mock_run.call_args[0][0]
+            r = client.post("/print", json={"release_id": "12345", "profile": "dk22243"})
+            assert r.status_code == 200
+            dt_server._execute_job(_drain_one())
+        assert "--label-profile" not in mock_run.call_args[0][0]
+
+    def test_an_old_extensions_dk1247_still_prints(self, client):
+        """Extension 2.3 sends profile=dk1247, which dt_label no longer has."""
+        with patch.object(dt_server, "_run_dt_label", return_value=(0, "")) as mock_run:
+            client.post("/print", json={"release_id": "12345", "profile": "dk1247"})
+            dt_server._execute_job(_drain_one())
+        assert "dk1247" not in mock_run.call_args[0][0]
+
+    def test_preview_passes_no_profile(self, client):
+        with patch.object(dt_server, "_run_dt_label", return_value=(0, "")) as mock_run:
+            client.post("/print", json={"release_id": "12345", "profile": "dk1247",
+                                        "preview": True})
+        args = mock_run.call_args[0][0]
+        assert "--preview" in args and "--label-profile" not in args
 
     def test_split_flag_passed(self, client):
         with patch.object(dt_server, "_run_dt_label", return_value=(0, "")) as mock_run:
             with dt_server.app.app_context():
-                dt_server._queue_print("12345", "dk1247", split=True)
+                dt_server._queue_print("12345", split=True)
             dt_server._execute_job(_drain_one())
         assert "--split" in mock_run.call_args[0][0]
 
     def test_no_bpm_flag_not_present_by_default(self, client):
         with patch.object(dt_server, "_run_dt_label", return_value=(0, "")) as mock_run:
             with dt_server.app.app_context():
-                dt_server._queue_print("12345", "dk1247")
+                dt_server._queue_print("12345")
             dt_server._execute_job(_drain_one())
         assert "--no-bpm" not in mock_run.call_args[0][0]
 
     def test_no_bpm_flag_passed_when_requested(self, client):
         with patch.object(dt_server, "_run_dt_label", return_value=(0, "")) as mock_run:
             with dt_server.app.app_context():
-                dt_server._queue_print("12345", "dk1247", no_bpm=True)
+                dt_server._queue_print("12345", no_bpm=True)
             dt_server._execute_job(_drain_one())
         assert "--no-bpm" in mock_run.call_args[0][0]
 
@@ -532,7 +547,7 @@ class TestSettingsAccess:
              patch.object(dt_server, "_save_printer_config") as printer:
             r = client.post(path, json={"username": "u", "password": "p",
                                         "code": "c", "printer": "tcp://h:9100",
-                                        "model": "QL-1110NWB", "profile": "dk1247"})
+                                        "model": "QL-1110NWB", "profile": "dk22205"})
         assert r.status_code == 403
         save.assert_not_called(); begin.assert_not_called(); printer.assert_not_called()
 
@@ -568,7 +583,7 @@ class TestSettingsAccess:
 
 # ─── Settings: what it does ──────────────────────────────────────────────────
 
-_CHOICES = {"profiles": [{"name": "dk1247", "description": "die-cut"},
+_CHOICES = {"profiles": [{"name": "dk22205", "description": "62mm continuous"},
                          {"name": "dk22243", "description": "continuous"}],
             "default_profile": "dk22243",
             "models": ["QL-700", "QL-1110NWB"], "default_model": "QL-1110NWB"}
@@ -585,7 +600,7 @@ class TestSettingsState:
         beatport.update_credentials("dj", "hunter2")
         util.save_kv_config(util.userfile("label_config"),
                             {"printer": "tcp://ql.local:9100", "model": "QL-700",
-                             "profile": "dk1247"})
+                             "profile": "dk22205"})
         with patch.object(client_interface, "get_user_auth_tokens",
                           return_value=("t", "s")):
             r = client.get("/api/settings", headers=_auth())
@@ -593,7 +608,7 @@ class TestSettingsState:
         assert data["discogs"] == {"connected": True}
         assert data["beatport"] == {"username": "dj", "password_set": True}
         assert data["printer"] == {"printer": "tcp://ql.local:9100",
-                                   "model": "QL-700", "profile": "dk1247"}
+                                   "model": "QL-700", "profile": "dk22205"}
         assert data["choices"] == _CHOICES
         assert b"hunter2" not in r.data
 
@@ -700,7 +715,7 @@ class TestSettingsBeatport:
 class TestSettingsPrinter:
     def _post(self, client, **fields):
         body = {"printer": "tcp://ql.local:9100", "model": "QL-1110NWB",
-                "profile": "dk1247", **fields}
+                "profile": "dk22243", **fields}
         return client.post("/api/settings/printer", headers=_auth(), json=body)
 
     def test_saves_through_dt_label(self, client, token):
@@ -710,7 +725,7 @@ class TestSettingsPrinter:
         assert r.status_code == 200, r.get_json()
         cfg = util.load_kv_config(util.userfile("label_config"))
         assert (cfg["printer"], cfg["model"], cfg["profile"]) == \
-            ("tcp://ql.local:9100", "QL-1110NWB", "dk1247")
+            ("tcp://ql.local:9100", "QL-1110NWB", "dk22243")
 
     @pytest.mark.parametrize("printer", [
         "tcp://ql.local:9100\nprofile=dk22243",   # would add a line to label_config
@@ -732,7 +747,7 @@ class TestSettingsPrinter:
     def test_printer_urls_brother_ql_accepts(self, client, token, choices, printer):
         with patch.object(dt_server, "_save_printer_config") as save:
             assert self._post(client, printer=printer, model="QL-700").status_code == 200
-        save.assert_called_once_with(printer, "QL-700", "dk1247")
+        save.assert_called_once_with(printer, "QL-700", "dk22243")
 
     def test_unknown_model_or_profile_is_refused(self, client, token, choices):
         with patch.object(dt_server, "_save_printer_config") as save:

@@ -332,7 +332,9 @@ def print_label():
     data = request.get_json(force=True)
 
     release_id = str(data.get("release_id", "")).strip()
-    profile    = str(data.get("profile", "dk1247")).strip()
+    # No profile is passed on: dt_label uses the one saved in Settings.  The
+    # popup used to send its own, which overwrote the saved one on every
+    # print, and extension 2.3 still sends "dk1247", which was dropped.
     preview    = bool(data.get("preview", False))
     split      = bool(data.get("split", False))
     discs      = data.get("discs")   # list of ints or None
@@ -342,8 +344,8 @@ def print_label():
         return jsonify({"ok": False, "message": f"Invalid release ID: {release_id!r}"}), 400
 
     if preview:
-        return _run_preview(release_id, profile, split=split, discs=discs, no_bpm=no_bpm)
-    return _queue_print(release_id, profile, split=split, discs=discs, no_bpm=no_bpm)
+        return _run_preview(release_id, split=split, discs=discs, no_bpm=no_bpm)
+    return _queue_print(release_id, split=split, discs=discs, no_bpm=no_bpm)
 
 
 @app.route("/progress", methods=["GET"])
@@ -434,10 +436,10 @@ def _bpm_args(no_bpm):
     return ["--no-bpm"] if no_bpm else []
 
 
-def _queue_print(release_id, profile, split=False, discs=None, no_bpm=False):
+def _queue_print(release_id, split=False, discs=None, no_bpm=False):
     """Enqueue a print job and return immediately with its id and queue depth."""
     job = _new_job(release_id, "print")
-    job["args"] = (["--label-profile", profile] + _split_args(split, discs)
+    job["args"] = (_split_args(split, discs)
                    + _bpm_args(no_bpm) + ["--", release_id])
     _job_queue.put(job)
     return jsonify({
@@ -447,7 +449,7 @@ def _queue_print(release_id, profile, split=False, discs=None, no_bpm=False):
     })
 
 
-def _run_preview(release_id, profile, split=False, discs=None, no_bpm=False):
+def _run_preview(release_id, split=False, discs=None, no_bpm=False):
     """Render previews synchronously — no printer involved, so no queueing.
 
     Still reported as a job so the popup can show stage progress while its
@@ -466,7 +468,6 @@ def _run_preview(release_id, profile, split=False, discs=None, no_bpm=False):
 
     rc, output = _run_dt_label([
         "--preview",
-        "--label-profile", profile,
         "--output", PREVIEW_DIR,
     ] + _split_args(split, discs) + _bpm_args(no_bpm) + ["--", release_id], job=job)
 

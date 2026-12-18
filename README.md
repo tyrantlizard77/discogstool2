@@ -453,7 +453,7 @@ Requires npm (for `web-ext`). On the first run the script prompts for AMO API cr
 1. Browse to any Discogs release page (e.g. `discogs.com/release/12345678-...`)
 2. The label icon activates in the Firefox toolbar
 3. Click it to open the print popup
-4. Choose a label profile, optionally toggle **Preview only**, and click **Print Label**
+4. Optionally toggle **Preview only**, and click **Print Label**
 
 Preview mode renders the label as a PNG and opens it in a new tab. Print mode sends directly to the configured thermal printer.
 

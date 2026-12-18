@@ -78,7 +78,7 @@ The API never returns the Beatport password (`credential_status()`), or the Disc
 
 The extension popup calls `http://localhost:5679/status` (health) and `POST /print` (release_id, profile, preview, split, discs). The server delegates to `dt_label` as a subprocess, serves preview PNGs from a temp dir, and reports Discogs/Beatport credential status in the `/status` response. The popup footer displays two connection dots: Discogs and Beatport. (An Anthropic dot went with the LLM features, below.) `tests/test_dt_server.py` pins the `/status` service key set.
 
-**Popup settings are split by lifetime.** The port and the label profile persist in `storage.local`; the three option checkboxes (split by disc, hide BPM, preview only) do not. They start cleared each time the popup opens and `clearOptions()` resets them — along with the discs field — once a real print is enqueued. A preview deliberately does *not* clear them, because previews come in runs and re-ticking the same boxes to re-render the same label is worse than the risk it avoids. This also means `background.js`'s context-menu handler has nothing to inherit: it always sends a plain print (`preview: false, split: false, hide_bpm: false`).
+**Popup settings are split by lifetime.** The port persists in `storage.local`; the three option checkboxes (split by disc, hide BPM, preview only) do not. They start cleared each time the popup opens and `clearOptions()` resets them — along with the discs field — once a real print is enqueued. A preview deliberately does *not* clear them, because previews come in runs and re-ticking the same boxes to re-render the same label is worse than the risk it avoids. This also means `background.js`'s context-menu handler has nothing to inherit: it always sends a plain print (`preview: false, split: false, hide_bpm: false`).
 
 ### Menu-bar app (dt_app)
 
@@ -439,12 +439,13 @@ A Homebrew upgrade can strand one formula on another's old library: after `brew 
 
 ## Label Profiles
 
-| Profile | Media | Canvas | Use case |
-|---------|-------|--------|----------|
-| `dk1247` | Brother DK-1247 die-cut | 1200×1822 px | Standard 12" sleeve, ≤12 tracks per label |
-| `dk22243` | Brother DK-22243 continuous 102mm | 1164×variable px | Long releases, auto-height, ≤18 tracks |
+| Profile | Media | Canvas |
+|---------|-------|--------|
+| `dk22243` | Brother DK-22243 continuous 102mm | 1164 px wide, height measured from the content |
 
-`_chunk_tracks()` packs tracks onto labels by **measured** height for both feeds, using binary search over the probe (below). Continuous labels fill up to 11.5" (≤3600 px hard limit). Die-cut labels fill their fixed canvas with the QR still clearing the last row, capped at `max_tracks`. Die-cut used to be packed by count alone, 12 per label. That assumed one-line rows and two sides, and across a 1000-release collection it already overran the QR on 48 labels (by up to 148 px) before credit lines existed. `--split` chunks each disc the same way, measuring the first chunk with its "Disc N of M" line. An oversized disc gets `disc2_cont1` etc., and a non-split continuation is `label_cont1`. `_` sorts after `.`, and dt_server lists previews in filename order, so each continuation opens after its first label (the non-split one used to be `cont1`, which opened first), and `_select_discs()` keeps continuations with their disc for `--discs`.
+**Continuous stock only.** The DK-1247 die-cut profile (a fixed 1200×1822 canvas, titles and credits truncated to one line, a `max_tracks` cap, ruled lines filling the notes area) was dropped on 2026-12-17; it is in git history before then. A `label_config` still saying `profile=dk1247` falls back to `dk22243` with a warning (`_resolve_profile`), and `render_label` with no `height_px` measures its own canvas. The extension no longer chooses a profile (2.6), and `/print` passes none, so `dt_label` uses the saved one. Extension 2.3 still sends `profile: "dk1247"`, which is ignored; before, each print from the popup also overwrote the saved profile.
+
+`_chunk_tracks()` packs tracks onto labels by **measured** height, using binary search over the probe (below). Each label fills up to 11.5" (≤3600 px hard limit). `--split` chunks each disc the same way, measuring the first chunk with its "Disc N of M" line. An oversized disc gets `disc2_cont1` etc., and a non-split continuation is `label_cont1`. `_` sorts after `.`, and dt_server lists previews in filename order, so each continuation opens after its first label (the non-split one used to be `cont1`, which opened first), and `_select_discs()` keeps continuations with their disc for `--discs`.
 
 **CD tracks never print.** Discogs doesn't record which medium a track is on, so `DiscogsRelease.getCdTrackIndices()` goes by position (shared with Beatport track matching; `dt_label._cd_track_indices()` delegates to it). On a release whose formats include both Vinyl and CD (`getFormats()`), a track is a CD track if its position has no side letter (`1`, `12`) or starts with `CD` (`CD1`, `CD-1`, `CD1-1`). Those are the three styles across the collection's five vinyl+CD releases. `group_tracks_by_disc()` skips them, so normal and `--split` labels both leave them off, `--split` counts only vinyl discs ("Disc 1 of 3" on a 3×12"+CD box set), and `dt_label` prints `Leaving off N CD track(s)`. Before this, numeric CD tracks joined disc 1 with A/B, and `CD1` read as side "CD", which `side_to_disc()` put on disc 2 between sides C and D. The rule never fires without both formats, so vinyl-only (even with numeric positions) and CD-only releases are untouched. If it would leave no vinyl at all it drops nothing, because that means it misread the tracklist. CD tracks written with vinyl letters (`E1`) can't be told apart and stay. BPM lookup still sees every track; indices are unchanged.
 
@@ -458,7 +459,7 @@ There is now one implementation. `render_label(..., probe=True)` runs the real h
 
 Two invariants make the probe valid, both pinned by tests:
 
-- Content layout never reads `H` — only the bottom-anchored QR and the die-cut ruled-line fill do, and neither runs in probe mode. That is why a probe can use a 1 px scratch canvas: Pillow clips the draws and the arithmetic is unchanged.
+- Content layout never reads `H` — only the bottom-anchored QR does, and it doesn't run in probe mode. That is why a probe can use a 1 px scratch canvas: Pillow clips the draws and the arithmetic is unchanged.
 - `_resolve_track_text()` is the single source of truth for a row's title text, and `_track_credits()` for its credit lines. Anything affecting row content belongs in one of those, so probe and render can't diverge. (`_track_credits()` runs inside `render_label`, which *is* the probe, so the two always see the same credits.)
 
 `_position_column_width()` sizes the position column to the widest entry present rather than assuming a fixed 90 px. Most releases use short labels ("A1"), but continuous DJ mixes use timestamps ("14:03", ~97 px) and some sides are double letters ("AA1") — those used to overprint the title (r34333258). It is computed inside `render_label` so probe and render agree: the column feeds `TITLE_MAX_W`, which decides wrapping, which decides height.
@@ -483,7 +484,7 @@ The data layer still resolves release credits for any other caller. `DiscogsTrac
 - **Already in the title → skipped.** 74% of Remix credits repeat the title ("Peels A Tangerine (Regis Remix)" + "Remix: Regis"). Matching is word-bounded and case-insensitive.
 - **Own artist → skipped**, except version credits (`_VERSION_LABELS`: Remix, Edit, DJ Mix). "Producer: <the artist>" is noise, but an artist remixing their own track is what tells two versions apart.
 
-Layout: `_credit_groups()` groups by role in `_CREDIT_ORDER`, and `wrap_credits()` breaks **between** groups, never inside one. The first render split "Add. Production:" from its name. Continuous labels get up to 2 lines, die-cut 1, with an ellipsis when groups are left over. Each line adds `_CREDIT_LINE_H` to the row, and the probe measures that like everything else.
+Layout: `_credit_groups()` groups by role in `_CREDIT_ORDER`, and `wrap_credits()` breaks **between** groups, never inside one. The first render split "Add. Production:" from its name. Credits get up to 2 lines, with an ellipsis when groups are left over. Each line adds `_CREDIT_LINE_H` to the row, and the probe measures that like everything else.
 
 `tests/conftest.py` has r3854655 as a shared fixture (`cheap_and_deep`), captured verbatim from the API: two remixes with identical titles that only their track credits tell apart, plus release credits (scoped and unscoped) that must not print. `make_release(data)` builds a real `DiscogsRelease` without the network, so credit tests exercise the genuine accessors rather than mocks.
 

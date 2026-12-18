@@ -4,11 +4,10 @@ const api = globalThis.browser ?? globalThis.chrome;
 
 const RELEASE_RE = /discogs\.com\/(?:[^/]+\/)?release\/(\d+)/;
 const DEFAULT_PORT = 5679;
-const STORAGE_KEYS = ["port", "profile"];
+const STORAGE_KEYS = ["port"];
 
 // ── DOM refs ──────────────────────────────────────────────────────────────────
 const releaseIdEl  = document.getElementById("release-id");
-const profileEl    = document.getElementById("profile");
 const splitEl      = document.getElementById("split");
 const discsRowEl   = document.getElementById("discs-row");
 const discsEl      = document.getElementById("discs");
@@ -21,23 +20,19 @@ const portEl       = document.getElementById("port");
 let releaseId = null;
 
 // ── Restore saved settings ────────────────────────────────────────────────────
-// Only the port and the label profile persist. The three option checkboxes
+// Only the port persists. The three option checkboxes
 // (split, hide BPM, preview) are deliberately per-print: they start cleared
 // every time the popup opens, and clearOptions() resets them once a label has
 // been sent. A forgotten "Preview only" or "Split by disc" silently changing
 // the next print was worse than re-ticking a box.
 api.storage.local.get(STORAGE_KEYS).then(saved => {
-  if (saved.port)     portEl.value    = saved.port;
-  if (saved.profile)  profileEl.value = saved.profile;
+  if (saved.port) portEl.value = saved.port;
   checkConnectionStatus();
 });
 
 // Persist settings on change
 portEl.addEventListener("change", () => {
   api.storage.local.set({ port: portEl.value });
-});
-profileEl.addEventListener("change", () => {
-  api.storage.local.set({ profile: profileEl.value });
 });
 splitEl.addEventListener("change", () => {
   discsRowEl.classList.toggle("hidden", !splitEl.checked);
@@ -71,7 +66,6 @@ printBtn.addEventListener("click", async () => {
   if (!releaseId) return;
 
   const port    = portEl.value || DEFAULT_PORT;
-  const profile = profileEl.value;
   const preview = previewEl.checked;
   const split   = splitEl.checked;
   const discs   = parseDiscs(discsEl.value);
@@ -89,7 +83,7 @@ printBtn.addEventListener("click", async () => {
     const resp = await fetch(`http://localhost:${port}/print`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ release_id: releaseId, profile, preview, split, discs, hide_bpm: hideBpm }),
+      body: JSON.stringify({ release_id: releaseId, preview, split, discs, hide_bpm: hideBpm }),
       signal: controller.signal,
     });
 

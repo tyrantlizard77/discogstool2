@@ -132,3 +132,4 @@ another track's. Worth closing if they recur.
   without FriBiDi, the warning tests everywhere). r37718007 A2 now reads
   "दुनिया", not "दुनयिा". Side effect: Raqm kerns Latin too; across 1275 cached
   releases 3 continuous labels get 38–50 px shorter and nothing else changes.
+- [ ] `tests/test_dt_label.py::TestRenderLabel::test_continuous_height_includes_qr_area` asserts arithmetic on constants (and leaves `profile` unused), so it can't fail. Replace it with a check on a rendered label, or delete it; `TestQrPlacement`-style pixel checks already cover the QR clearance.

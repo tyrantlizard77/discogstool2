@@ -102,6 +102,19 @@ class TestSharedSources:
 
 # ─── popup behaviour under both namespaces ────────────────────────────────────
 
+class TestNoLabelProfile:
+    """The extension no longer picks a label profile: dt_label prints on the
+    one saved in Settings, and only DK-22243 is left.  Extension 2.3 sent
+    "dk1247" (dropped), which dt_server now ignores."""
+
+    @pytest.mark.parametrize("name", _SHARED_FILES)
+    def test_no_profile_in_the_extension(self, name):
+        with open(os.path.join(_SHARED, name)) as f:
+            text = f.read()
+        assert "dk1247" not in text
+        assert "profile" not in text.lower()
+
+
 class TestPopupUnderBothNamespaces:
     @pytest.mark.parametrize("namespace", ["browser", "chrome"])
     @_needs_node

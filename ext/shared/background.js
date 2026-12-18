@@ -22,8 +22,8 @@
  * Communication with dt_server:
  *  - All requests go to http://localhost:{port}/ where port defaults to 5679
  *    and is persisted in storage.local under the key "port".
- *  - The context menu handler reads the stored profile and sends the same JSON
- *    body as the popup's print button. The popup's option checkboxes (split,
+ *  - The context menu handler sends the same JSON body as the popup's print
+ *    button. dt_label prints on the label stock saved in Settings. The popup's option checkboxes (split,
  *    hide BPM, preview) are per-print and not persisted, so there is nothing
  *    here to inherit: a context-menu click is always a plain print.
  */
@@ -46,7 +46,7 @@ const IS_SERVICE_WORKER =
 const RELEASE_URL = /discogs\.com\/(?:[^/]+\/)?release\/(\d+)/;
 const DISCOGS_URL  = /discogs\.com/;
 const DEFAULT_PORT = 5679;
-const STORAGE_KEYS = ["port", "profile"];
+const STORAGE_KEYS = ["port"];
 
 function updateAction(tabId, url) {
   if (url && DISCOGS_URL.test(url)) {
@@ -93,9 +93,8 @@ menus.onClicked.addListener(async (info) => {
   if (!m) return;
   const releaseId = m[1];
 
-  const stored  = await api.storage.local.get(STORAGE_KEYS);
-  const port    = stored.port    || DEFAULT_PORT;
-  const profile = stored.profile || "dk1247";
+  const stored = await api.storage.local.get(STORAGE_KEYS);
+  const port   = stored.port || DEFAULT_PORT;
 
   // Print jobs are queued server-side and return immediately, so this only
   // has to wait for the enqueue.
@@ -106,7 +105,7 @@ menus.onClicked.addListener(async (info) => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        release_id: releaseId, profile, preview: false, split: false,
+        release_id: releaseId, preview: false, split: false,
         discs: null, hide_bpm: false,
       }),
       signal: controller.signal,

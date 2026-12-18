@@ -80,7 +80,7 @@ expect('stale job clears panel', { depth:0, queued:[], current:null, recent:[{id
 // ── Per-print options ────────────────────────────────────────────────────────
 // The three option checkboxes are not persisted and reset once a label is on
 // its way, so a "Preview only" left ticked yesterday can't swallow today's
-// print. Only the port and the profile survive.
+// print. Only the port survives.
 
 function check(label, cond) {
   if (cond) console.log(`ok   [${NAMESPACE}] ${label}`);
@@ -94,8 +94,8 @@ const storageKeys = JSON.parse(
 
 check('options are not persisted',
       !['split', 'hide_bpm', 'preview'].some(k => storageKeys.includes(k)));
-check('port and profile still persist',
-      storageKeys.includes('port') && storageKeys.includes('profile'));
+check('only the port persists',
+      JSON.stringify(storageKeys) === JSON.stringify(['port']));
 
 els['split'].checked = true;
 els['hide-bpm'].checked = true;
