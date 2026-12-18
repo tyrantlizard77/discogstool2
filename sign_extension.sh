@@ -93,8 +93,12 @@ if [[ -z "$XPI" ]]; then
 fi
 
 # Copy to a stable, git-tracked path so the signed extension can be committed.
+# Into a new file, renamed over the old one, never rewritten in place: Firefox
+# caches an open .xpi by path, and a 2.7 written over the 2.6 it had opened
+# earlier was read through that cache as "corrupt".
 STABLE_XPI="${SCRIPT_DIR}/discogs-label-printer.xpi"
-cp "$XPI" "$STABLE_XPI"
+cp "$XPI" "${STABLE_XPI}.tmp"
+mv -f "${STABLE_XPI}.tmp" "$STABLE_XPI"
 
 echo ""
 echo "Signed: $(basename "$XPI")"
@@ -116,7 +120,8 @@ for candidate in "${FIREFOX_CANDIDATES[@]}"; do
 done
 
 if [[ -n "$FIREFOX_APP" ]]; then
-    open -a "$FIREFOX_APP" "$STABLE_XPI"
+    # The versioned artifact, whose path no earlier install has opened.
+    open -a "$FIREFOX_APP" "$XPI"
 else
     echo ""
     echo "Could not find Firefox.app.  Install the extension manually:"
