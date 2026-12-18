@@ -12,8 +12,8 @@ DiscogsTool
 
    (Or, in Terminal:  xattr -dr com.apple.quarantine /Applications/DiscogsTool.app)
 
-4. DiscogsTool lives in the menu bar (look for "DT"). Choose Settings… to
-   connect Discogs, Beatport and your label printer.
+4. DiscogsTool lives in the menu bar: look for a record with a label on it.
+   Choose Settings… to connect Discogs, Beatport and your label printer.
 
 5. To print labels from Discogs pages, choose Get the Browser Extension…
    from the same menu.
