@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DiscogsTool Settings</title>
+<!-- Served by dt_server at /settings?token=…  The server fills in {{NONCE}}
+     per response; its Content-Security-Policy allows only scripts and styles
+     carrying it, so nothing injected into the page can run. -->
+<style nonce="{{NONCE}}">
+  :root { color-scheme: light dark; --muted: #6b6b6b; --ok: #1a7f37; --bad: #c62828; }
+  @media (prefers-color-scheme: dark) { :root { --muted: #a0a0a0; --ok: #4ac26b; --bad: #ff6b6b; } }
+  body { font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+         max-width: 34rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.4rem; margin-bottom: 1.5rem; }
+  section { border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+            padding: 1rem 0 1.25rem; }
+  h2 { font-size: 1.05rem; margin: 0 0 .5rem; display: flex; gap: .5rem; align-items: center; }
+  .dot { width: .6rem; height: .6rem; border-radius: 50%; background: var(--muted); }
+  .dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); }
+  label { display: block; margin: .6rem 0 .2rem; font-size: .9rem; color: var(--muted); }
+  input, select { font: inherit; width: 100%; box-sizing: border-box; padding: .35rem .5rem; }
+  button { font: inherit; margin-top: .8rem; padding: .35rem .9rem; }
+  .msg { margin: .6rem 0 0; font-size: .9rem; min-height: 1.2em; }
+  .msg.ok { color: var(--ok); } .msg.bad { color: var(--bad); }
+  .hint { color: var(--muted); font-size: .85rem; margin: .3rem 0 0; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>DiscogsTool Settings</h1>
+
+<section>
+  <h2><span class="dot" id="discogs-dot"></span>Discogs</h2>
+  <p id="discogs-state" class="hint"></p>
+  <button id="discogs-begin" type="button">Connect to Discogs</button>
+  <div id="discogs-step2" hidden>
+    <p class="hint">1. <a id="discogs-link" target="_blank" rel="noopener noreferrer">Open Discogs</a>
+      and allow access. 2. Paste the code it shows you here.</p>
+    <label for="discogs-code">Verification code</label>
+    <input id="discogs-code" autocomplete="off" spellcheck="false">
+    <button id="discogs-complete" type="button">Finish</button>
+  </div>
+  <p id="discogs-msg" class="msg"></p>
+</section>
+
+<section>
+  <h2><span class="dot" id="beatport-dot"></span>Beatport</h2>
+  <p class="hint">Used to look up BPMs. Optional.</p>
+  <label for="bp-user">Username</label>
+  <input id="bp-user" autocomplete="username" spellcheck="false">
+  <label for="bp-pass">Password</label>
+  <input id="bp-pass" type="password" autocomplete="current-password">
+  <button id="bp-save" type="button">Save and test</button>
+  <p id="bp-msg" class="msg"></p>
+</section>
+
+<section>
+  <h2>Label printer</h2>
+  <label for="pr-url">Printer address</label>
+  <input id="pr-url" placeholder="tcp://192.168.1.50:9100" spellcheck="false">
+  <label for="pr-model">Model</label>
+  <select id="pr-model"></select>
+  <label for="pr-profile">Labels</label>
+  <select id="pr-profile"></select>
+  <button id="pr-save" type="button">Save</button>
+  <p id="pr-msg" class="msg"></p>
+</section>
+
+<script nonce="{{NONCE}}">
+"use strict";
+const token = new URLSearchParams(location.search).get("token") || "";
+const $ = (id) => document.getElementById(id);
+
+async function api(path, body) {
+  const opts = { headers: { "X-DT-Settings-Token": token } };
+  if (body !== undefined) {
+    opts.method = "POST";
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  let r;
+  try { r = await fetch(path, opts); }
+  catch (e) { throw new Error("DiscogsTool isn't running"); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+
+function say(id, text, ok) {           // textContent only: messages are never markup
+  const el = $(id);
+  el.textContent = text;
+  el.className = "msg" + (ok === true ? " ok" : ok === false ? " bad" : "");
+}
+
+function dot(id, ok) { $(id).className = "dot" + (ok === true ? " ok" : ok === false ? " bad" : ""); }
+
+function fill(select, values, current) {
+  select.replaceChildren(...values.map(([value, text]) => {
+    const o = document.createElement("option");
+    o.value = value; o.textContent = text; o.selected = value === current;
+    return o;
+  }));
+}
+
+async function load() {
+  const s = await api("/api/settings");
+  dot("discogs-dot", s.discogs.connected);
+  $("discogs-state").textContent = s.discogs.connected
+    ? "Connected." : "Not connected. Labels need Discogs for release details.";
+  $("discogs-begin").textContent = s.discogs.connected ? "Reconnect" : "Connect to Discogs";
+  $("bp-user").value = s.beatport.username;
+  $("bp-pass").value = "";
+  $("bp-pass").placeholder = s.beatport.password_set ? "Saved (leave blank to keep)" : "";
+  dot("beatport-dot", s.beatport.username && s.beatport.password_set ? null : false);
+  $("pr-url").value = s.printer.printer;
+  fill($("pr-model"), s.choices.models.map((m) => [m, m]), s.printer.model);
+  fill($("pr-profile"), s.choices.profiles.map((p) => [p.name, `${p.name} — ${p.description}`]),
+       s.printer.profile);
+}
+
+$("discogs-begin").addEventListener("click", async () => {
+  say("discogs-msg", "Asking Discogs…");
+  try {
+    const { url } = await api("/api/settings/discogs/begin", {});
+    if (!url.startsWith("https://www.discogs.com/")) throw new Error("Unexpected sign-in link");
+    $("discogs-link").href = url;
+    $("discogs-step2").hidden = false;
+    $("discogs-code").value = "";
+    say("discogs-msg", "");
+  } catch (e) { say("discogs-msg", e.message, false); }
+});
+
+$("discogs-complete").addEventListener("click", async () => {
+  try {
+    await api("/api/settings/discogs/complete", { code: $("discogs-code").value });
+    $("discogs-step2").hidden = true;
+    say("discogs-msg", "Connected to Discogs.", true);
+    await load();
+  } catch (e) {
+    $("discogs-step2").hidden = true;      // the pending sign-in is spent either way
+    say("discogs-msg", e.message, false);
+  }
+});
+
+$("bp-save").addEventListener("click", async () => {
+  say("bp-msg", "Saving and signing in…");
+  try {
+    const r = await api("/api/settings/beatport",
+                        { username: $("bp-user").value, password: $("bp-pass").value });
+    await load();
+    dot("beatport-dot", r.connected);
+    say("bp-msg", r.connected ? "Saved. Beatport sign-in works." : `Saved, but sign-in failed: ${r.error}`,
+        r.connected);
+  } catch (e) { say("bp-msg", e.message, false); }
+});
+
+$("pr-save").addEventListener("click", async () => {
+  try {
+    await api("/api/settings/printer", { printer: $("pr-url").value.trim(),
+                                         model: $("pr-model").value,
+                                         profile: $("pr-profile").value });
+    say("pr-msg", "Saved.", true);
+  } catch (e) { say("pr-msg", e.message, false); }
+});
+
+load().catch((e) => say("discogs-msg", e.message, false));
+</script>
+</body>
+</html>

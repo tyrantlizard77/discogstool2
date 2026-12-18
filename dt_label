@@ -1598,6 +1598,9 @@ def main():
                         help=f"Label size profile (default: {DEFAULT_PROFILE}, saved)")
     parser.add_argument("--list-profiles", action="store_true",
                         help="List available label profiles and exit")
+    parser.add_argument("--json", action="store_true",
+                        help="With --list-profiles: print profiles and printer "
+                             "models as JSON (used by dt_server's settings page)")
     parser.add_argument("--no-bpm", action="store_true",
                         help="Skip Beatport BPM lookup (faster, blank write zones only)")
     parser.add_argument("--discs", metavar="N", type=int, nargs="+",
@@ -1610,6 +1613,17 @@ def main():
     args = parser.parse_args()
 
     _progress_on = args.progress
+
+    if args.list_profiles and args.json:
+        import brother_ql.models
+        print(json.dumps({
+            "profiles": [{"name": name, "description": p["description"]}
+                         for name, p in LABEL_PROFILES.items()],
+            "default_profile": DEFAULT_PROFILE,
+            "models": [m.identifier for m in brother_ql.models.ALL_MODELS],
+            "default_model": DEFAULT_MODEL,
+        }))
+        sys.exit(0)
 
     if args.list_profiles:
         print("Available label profiles:")

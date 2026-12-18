@@ -18,6 +18,7 @@ import importlib.util
 import json
 import os
 import sys
+import time
 from unittest.mock import patch, MagicMock
 
 import pytest
@@ -453,3 +454,356 @@ class TestCorsOrigins:
         assert r.status_code == 204
         assert r.headers.get("Access-Control-Allow-Origin") == "chrome-extension://abc"
         assert "POST" in r.headers.get("Access-Control-Allow-Methods", "")
+
+
+# ─── Host check (DNS rebinding) ──────────────────────────────────────────────
+#
+# dt_server binds to 127.0.0.1, but a page on evil.example can point its own
+# hostname at 127.0.0.1 and then read the responses as same-origin.  Its
+# requests still carry `Host: evil.example`, so only local names are served.
+
+class TestHostCheck:
+    @pytest.mark.parametrize("base", [
+        "http://localhost", "http://localhost:5679", "http://127.0.0.1:5679",
+        "http://[::1]:5679",
+    ])
+    def test_local_names_are_served(self, client, base):
+        with patch.object(dt_server, "_check_discogs", return_value={}), \
+             patch.object(dt_server, "_check_beatport", return_value={}):
+            assert client.get("/status", base_url=base).status_code == 200
+
+    @pytest.mark.parametrize("base", [
+        "http://evil.example", "http://evil.example:5679",
+        "http://localhost.evil.example:5679", "http://127.0.0.1.nip.io:5679",
+    ])
+    def test_other_names_are_refused(self, client, base):
+        assert client.get("/status", base_url=base).status_code == 403
+        assert client.post("/print", base_url=base, json={"release_id": 1}).status_code == 403
+
+
+# ─── Settings: who may use it ────────────────────────────────────────────────
+#
+# Any web page can send requests to localhost.  The settings routes change
+# credentials and the printer, so every one needs the per-launch token, which
+# only the menu app (or whoever started dt_server) knows.
+
+TOKEN = "test-settings-token"
+
+
+@pytest.fixture
+def token(monkeypatch):
+    monkeypatch.setattr(dt_server, "_settings_token", TOKEN)
+    monkeypatch.setattr(dt_server, "_pending_discogs", None)
+    return TOKEN
+
+
+def _auth(**extra):
+    return {"X-DT-Settings-Token": TOKEN, **extra}
+
+
+_SETTINGS_POSTS = [
+    "/api/settings/discogs/begin", "/api/settings/discogs/complete",
+    "/api/settings/beatport", "/api/settings/printer",
+]
+
+
+class TestSettingsAccess:
+    def test_page_needs_the_token(self, client, token):
+        assert client.get("/settings").status_code == 403
+        assert client.get("/settings?token=wrong").status_code == 403
+        r = client.get(f"/settings?token={TOKEN}")
+        assert r.status_code == 200 and b"<html" in r.data.lower()
+
+    def test_page_has_no_token_without_a_launch(self, client, monkeypatch):
+        """If no token was ever set, nothing matches, not even an empty one."""
+        monkeypatch.setattr(dt_server, "_settings_token", "")
+        assert client.get("/settings?token=").status_code == 403
+        assert client.get("/api/settings", headers={"X-DT-Settings-Token": ""}).status_code == 403
+
+    def test_api_needs_the_token_header(self, client, token):
+        assert client.get("/api/settings").status_code == 403
+        assert client.get(f"/api/settings?token={TOKEN}").status_code == 403
+        assert client.get("/api/settings", headers={"X-DT-Settings-Token": "x"}).status_code == 403
+
+    @pytest.mark.parametrize("path", _SETTINGS_POSTS)
+    def test_changes_need_the_token(self, client, token, path):
+        with patch("beatport.update_credentials") as save, \
+             patch("client_interface.begin_authorization") as begin, \
+             patch.object(dt_server, "_save_printer_config") as printer:
+            r = client.post(path, json={"username": "u", "password": "p",
+                                        "code": "c", "printer": "tcp://h:9100",
+                                        "model": "QL-1110NWB", "profile": "dk1247"})
+        assert r.status_code == 403
+        save.assert_not_called(); begin.assert_not_called(); printer.assert_not_called()
+
+    @pytest.mark.parametrize("origin", [
+        "http://evil.example", "https://localhost.evil.example",
+        "moz-extension://abc", "chrome-extension://abc", "null",
+    ])
+    def test_other_origins_are_refused_even_with_the_token(self, client, token, origin):
+        r = client.get("/api/settings", headers=_auth(Origin=origin))
+        assert r.status_code == 403
+
+    def test_own_origin_is_allowed(self, client, token):
+        with patch.object(dt_server, "_settings_state", return_value={}):
+            r = client.get("/api/settings", base_url="http://localhost:5679",
+                           headers=_auth(Origin="http://localhost:5679"))
+        assert r.status_code == 200
+
+    def test_no_cors_headers_for_settings(self, client, token):
+        """The extension allowance doesn't reach the settings routes."""
+        with patch.object(dt_server, "_settings_state", return_value={}):
+            for path in ("/api/settings", f"/settings?token={TOKEN}"):
+                r = client.get(path, headers=_auth(Origin="moz-extension://abc"))
+                assert "Access-Control-Allow-Origin" not in r.headers
+
+    def test_changes_must_be_json(self, client, token):
+        """A plain HTML form can't send JSON, so it can't post here at all."""
+        with patch("beatport.update_credentials") as save:
+            r = client.post("/api/settings/beatport", headers=_auth(),
+                            data={"username": "u", "password": "p"})
+        assert r.status_code == 415
+        save.assert_not_called()
+
+
+# ─── Settings: what it does ──────────────────────────────────────────────────
+
+_CHOICES = {"profiles": [{"name": "dk1247", "description": "die-cut"},
+                         {"name": "dk22243", "description": "continuous"}],
+            "default_profile": "dk22243",
+            "models": ["QL-700", "QL-1110NWB"], "default_model": "QL-1110NWB"}
+
+
+@pytest.fixture
+def choices(monkeypatch):
+    monkeypatch.setattr(dt_server, "_label_choices", lambda: _CHOICES)
+
+
+class TestSettingsState:
+    def test_reports_everything_but_the_password(self, client, token, choices):
+        import beatport, client_interface, util
+        beatport.update_credentials("dj", "hunter2")
+        util.save_kv_config(util.userfile("label_config"),
+                            {"printer": "tcp://ql.local:9100", "model": "QL-700",
+                             "profile": "dk1247"})
+        with patch.object(client_interface, "get_user_auth_tokens",
+                          return_value=("t", "s")):
+            r = client.get("/api/settings", headers=_auth())
+        data = r.get_json()
+        assert data["discogs"] == {"connected": True}
+        assert data["beatport"] == {"username": "dj", "password_set": True}
+        assert data["printer"] == {"printer": "tcp://ql.local:9100",
+                                   "model": "QL-700", "profile": "dk1247"}
+        assert data["choices"] == _CHOICES
+        assert b"hunter2" not in r.data
+
+    def test_defaults_when_nothing_is_saved(self, client, token, choices):
+        import util, client_interface
+        cfg = util.userfile("label_config")
+        if os.path.exists(cfg):
+            os.unlink(cfg)
+        with patch.object(client_interface, "get_user_auth_tokens",
+                          return_value=(None, None)):
+            data = client.get("/api/settings", headers=_auth()).get_json()
+        assert data["discogs"] == {"connected": False}
+        assert data["printer"] == {"printer": "", "model": "QL-1110NWB",
+                                   "profile": "dk22243"}
+
+
+class TestSettingsDiscogs:
+    def _pending(self):
+        import client_interface
+        return client_interface.PendingAuthorization(
+            "https://www.discogs.com/oauth/authorize?oauth_token=rt", "rt", "rs")
+
+    def test_begin_returns_the_link_and_keeps_the_request_token(self, client, token):
+        with patch("client_interface.begin_authorization", return_value=self._pending()):
+            r = client.post("/api/settings/discogs/begin", headers=_auth(), json={})
+        assert r.get_json() == {"url": "https://www.discogs.com/oauth/authorize?oauth_token=rt"}
+        assert b"rs" not in r.data            # the request secret stays on the server
+
+    def test_complete_uses_the_pending_sign_in(self, client, token):
+        with patch("client_interface.begin_authorization", return_value=self._pending()):
+            client.post("/api/settings/discogs/begin", headers=_auth(), json={})
+        with patch("client_interface.complete_authorization") as complete:
+            r = client.post("/api/settings/discogs/complete", headers=_auth(),
+                            json={"code": "ABC"})
+        assert r.status_code == 200 and r.get_json() == {"connected": True}
+        complete.assert_called_once_with(self._pending(), "ABC")
+        assert dt_server._pending_discogs is None
+
+    def test_complete_without_begin(self, client, token):
+        with patch("client_interface.complete_authorization") as complete:
+            r = client.post("/api/settings/discogs/complete", headers=_auth(),
+                            json={"code": "ABC"})
+        assert r.status_code == 409
+        complete.assert_not_called()
+
+    def test_rejected_code_reports_and_keeps_nothing(self, client, token):
+        import client_interface
+        with patch("client_interface.begin_authorization", return_value=self._pending()):
+            client.post("/api/settings/discogs/begin", headers=_auth(), json={})
+        with patch("client_interface.complete_authorization",
+                   side_effect=client_interface.ClientException("Discogs rejected the code")):
+            r = client.post("/api/settings/discogs/complete", headers=_auth(),
+                            json={"code": "BAD"})
+        assert r.status_code == 400
+        assert "rejected" in r.get_json()["error"]
+        assert dt_server._pending_discogs is None
+
+    def test_pending_sign_in_expires(self, client, token):
+        with patch("client_interface.begin_authorization", return_value=self._pending()):
+            client.post("/api/settings/discogs/begin", headers=_auth(), json={})
+        later = time.time() + dt_server._DISCOGS_PENDING_TTL_S + 1
+        with patch.object(dt_server.time, "time", return_value=later), \
+             patch("client_interface.complete_authorization") as complete:
+            r = client.post("/api/settings/discogs/complete", headers=_auth(),
+                            json={"code": "ABC"})
+        assert r.status_code == 409
+        complete.assert_not_called()
+
+    def test_begin_failure_is_reported(self, client, token):
+        import client_interface
+        with patch("client_interface.begin_authorization",
+                   side_effect=client_interface.ClientException("Discogs refused")):
+            r = client.post("/api/settings/discogs/begin", headers=_auth(), json={})
+        assert r.status_code == 502 and "refused" in r.get_json()["error"]
+
+
+class TestSettingsBeatport:
+    def test_saves_then_checks(self, client, token):
+        with patch("beatport.update_credentials") as save, \
+             patch("beatport.check_connection", return_value=1):
+            r = client.post("/api/settings/beatport", headers=_auth(),
+                            json={"username": "dj", "password": "pw"})
+        save.assert_called_once_with("dj", "pw")
+        assert r.get_json() == {"saved": True, "connected": True}
+
+    def test_failed_check_is_reported(self, client, token):
+        import beatport
+        with patch("beatport.update_credentials"), \
+             patch("beatport.check_connection",
+                   side_effect=beatport.BeatportError("401 Unauthorized")):
+            r = client.post("/api/settings/beatport", headers=_auth(),
+                            json={"username": "dj", "password": "bad"})
+        assert r.get_json() == {"saved": True, "connected": False,
+                                "error": "401 Unauthorized"}
+
+    def test_non_string_fields_are_rejected(self, client, token):
+        with patch("beatport.update_credentials") as save:
+            r = client.post("/api/settings/beatport", headers=_auth(),
+                            json={"username": ["x"], "password": 5})
+        assert r.status_code == 400
+        save.assert_not_called()
+
+
+class TestSettingsPrinter:
+    def _post(self, client, **fields):
+        body = {"printer": "tcp://ql.local:9100", "model": "QL-1110NWB",
+                "profile": "dk1247", **fields}
+        return client.post("/api/settings/printer", headers=_auth(), json=body)
+
+    def test_saves_through_dt_label(self, client, token):
+        """The real dt_label writes label_config, as `dt_label --printer` does."""
+        import util
+        r = self._post(client)
+        assert r.status_code == 200, r.get_json()
+        cfg = util.load_kv_config(util.userfile("label_config"))
+        assert (cfg["printer"], cfg["model"], cfg["profile"]) == \
+            ("tcp://ql.local:9100", "QL-1110NWB", "dk1247")
+
+    @pytest.mark.parametrize("printer", [
+        "tcp://ql.local:9100\nprofile=dk22243",   # would add a line to label_config
+        "tcp://ql local:9100",
+        "--label-profile=dk22243",
+        "http://ql.local",
+        "",
+    ])
+    def test_bad_printer_urls_are_refused(self, client, token, choices, printer):
+        with patch.object(dt_server, "_save_printer_config") as save:
+            r = self._post(client, printer=printer)
+        assert r.status_code == 400
+        save.assert_not_called()
+
+    @pytest.mark.parametrize("printer", [
+        "tcp://192.168.1.50:9100", "tcp://brn94ddf8a9c192.local:9100",
+        "tcp://ql.local", "usb://0x04f9:0x2044", "file:///dev/usb/lp0",
+    ])
+    def test_printer_urls_brother_ql_accepts(self, client, token, choices, printer):
+        with patch.object(dt_server, "_save_printer_config") as save:
+            assert self._post(client, printer=printer, model="QL-700").status_code == 200
+        save.assert_called_once_with(printer, "QL-700", "dk1247")
+
+    def test_unknown_model_or_profile_is_refused(self, client, token, choices):
+        with patch.object(dt_server, "_save_printer_config") as save:
+            assert self._post(client, model="QL-9999").status_code == 400
+            assert self._post(client, profile="dk9999").status_code == 400
+        save.assert_not_called()
+
+
+class TestSettingsHeaders:
+    def test_page_headers(self, client, token):
+        r = client.get(f"/settings?token={TOKEN}")
+        # The token is in the address bar, and the page links out to Discogs.
+        assert r.headers["Referrer-Policy"] == "no-referrer"
+        csp = r.headers["Content-Security-Policy"]
+        assert "frame-ancestors 'none'" in csp       # no clickjacking via iframes
+        assert "default-src 'none'" in csp
+        assert "no-store" in r.headers["Cache-Control"]
+
+    def test_inline_script_runs_only_with_this_responses_nonce(self, client, token):
+        import re as _re
+        r = client.get(f"/settings?token={TOKEN}")
+        nonce = _re.search(r"'nonce-([^']+)'", r.headers["Content-Security-Policy"]).group(1)
+        assert f'<script nonce="{nonce}">'.encode() in r.data
+        r2 = client.get(f"/settings?token={TOKEN}")
+        assert nonce.encode() not in r2.data
+
+    def test_api_headers(self, client, token, choices):
+        import client_interface
+        with patch.object(client_interface, "get_user_auth_tokens", return_value=(None, None)):
+            r = client.get("/api/settings", headers=_auth())
+        assert "no-store" in r.headers["Cache-Control"]
+        assert r.headers["Referrer-Policy"] == "no-referrer"
+
+    def test_only_a_discogs_link_is_passed_on(self, client, token):
+        import client_interface
+        odd = client_interface.PendingAuthorization("https://evil.example/x", "rt", "rs")
+        with patch("client_interface.begin_authorization", return_value=odd):
+            r = client.post("/api/settings/discogs/begin", headers=_auth(), json={})
+        assert r.status_code == 502
+        assert dt_server._pending_discogs is None
+
+
+class TestSettingsToken:
+    def _start(self, monkeypatch, env_token=None):
+        """Run main() up to app.run, without a worker thread or a server."""
+        if env_token is None:
+            monkeypatch.delenv("DT_SETTINGS_TOKEN", raising=False)
+        else:
+            monkeypatch.setenv("DT_SETTINGS_TOKEN", env_token)
+        monkeypatch.setattr(sys, "argv", ["dt_server", "--port", "5680"])
+        with patch.object(dt_server, "start_worker"), \
+             patch.object(dt_server.app, "run"):
+            dt_server.main()
+
+    def test_url_goes_to_a_private_file_not_the_log(self, monkeypatch, capsys):
+        import util
+        self._start(monkeypatch)
+        tok = dt_server._settings_token
+        assert len(tok) >= 32
+        path = util.userfile("settings_url")
+        assert open(path).read().strip() == f"http://localhost:5680/settings?token={tok}"
+        assert os.stat(path).st_mode & 0o777 == 0o600
+        out = capsys.readouterr()
+        assert tok not in out.out and tok not in out.err
+        assert path in out.out
+
+    def test_each_launch_gets_a_new_token(self, monkeypatch):
+        self._start(monkeypatch); first = dt_server._settings_token
+        self._start(monkeypatch)
+        assert dt_server._settings_token != first
+
+    def test_the_menu_app_can_supply_it(self, monkeypatch):
+        self._start(monkeypatch, env_token="from-the-menu-app-0123456789abcdef")
+        assert dt_server._settings_token == "from-the-menu-app-0123456789abcdef"

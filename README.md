@@ -379,6 +379,12 @@ To stop and remove:
 ./install_server.sh --unload
 ```
 
+**Settings page.** dt_server serves a page for connecting Discogs and Beatport and choosing the printer, so none of it needs the command line. Its address includes a secret that changes each time the server starts, and is saved privately (never to the log). Open it with:
+
+```bash
+open "$(cat ~/.discogstool/settings_url)"
+```
+
 To restart the server without reinstalling (e.g. after a code change):
 
 ```bash

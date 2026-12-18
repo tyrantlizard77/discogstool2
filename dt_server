@@ -26,8 +26,11 @@ import collections
 import glob
 import queue
 import threading
+import hmac
+import re
+import secrets
 
-from flask import Flask, request, jsonify, send_from_directory
+from flask import Flask, Response, request, jsonify, send_from_directory
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 
@@ -164,6 +167,79 @@ def start_worker():
                      name="print-worker").start()
 
 
+# ── Host check ────────────────────────────────────────────────────────────────
+# dt_server binds to 127.0.0.1, but a page on evil.example can point its own
+# name at 127.0.0.1 (DNS rebinding) and then read our responses as if they were
+# its own.  Its requests still say `Host: evil.example`, so only local names
+# are served, on every route.
+
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
+
+
+def _host_is_local(host):
+    host = host.strip().lower()
+    for name in _LOCAL_HOSTS:
+        if host == name:
+            return True
+        if host.startswith(name + ":") and host[len(name) + 1:].isdigit():
+            return True
+    return False
+
+
+@app.before_request
+def _refuse_foreign_hosts():
+    if not _host_is_local(request.host):
+        return jsonify({"error": "dt_server only answers to localhost"}), 403
+
+
+# ── Settings access ───────────────────────────────────────────────────────────
+# The settings routes change credentials and the printer, and any web page can
+# send requests to localhost.  So each needs the per-launch token: the page
+# takes it as ?token= (the menu app opens that URL), the API as the
+# X-DT-Settings-Token header, which the page's own script sends.  A request
+# from any other origin is refused even with it, POSTs must be JSON (which a
+# plain HTML form can't send), and the extension CORS allowance doesn't apply.
+
+_settings_token = ""            # set in main(); empty means nothing matches
+_SETTINGS_HEADER = "X-DT-Settings-Token"
+
+
+def _is_settings_path(path):
+    return path == "/settings" or path == "/api/settings" or path.startswith("/api/settings/")
+
+
+def _token_matches(given):
+    return bool(_settings_token) and hmac.compare_digest(
+        given.encode("utf-8"), _settings_token.encode("utf-8"))
+
+
+@app.before_request
+def _guard_settings():
+    if not _is_settings_path(request.path):
+        return None
+    given = (request.args.get("token", "") if request.path == "/settings"
+             else request.headers.get(_SETTINGS_HEADER, ""))
+    if not _token_matches(given):
+        return jsonify({"error": "open Settings from the DiscogsTool menu"}), 403
+    origin = request.headers.get("Origin")
+    if origin is not None and origin != f"http://{request.host}":
+        return jsonify({"error": "cross-origin request refused"}), 403
+    if request.method == "POST" and not request.is_json:
+        return jsonify({"error": "expected JSON"}), 415
+    return None
+
+
+@app.after_request
+def _settings_headers(response):
+    if _is_settings_path(request.path):
+        response.headers["Cache-Control"] = "no-store"
+        # The token is in the page's address, and the page links out to Discogs.
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers.setdefault(
+            "Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+    return response
+
+
 # ── CORS ──────────────────────────────────────────────────────────────────────
 # Only browser-extension origins are echoed back.  The server binds to
 # localhost, but any page the user visits could otherwise POST to it, so the
@@ -180,7 +256,7 @@ def _is_extension_origin(origin):
 @app.after_request
 def add_cors(response):
     origin = request.headers.get("Origin", "")
-    if _is_extension_origin(origin):
+    if _is_extension_origin(origin) and not _is_settings_path(request.path):
         response.headers["Access-Control-Allow-Origin"]  = origin
         response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
         response.headers["Access-Control-Allow-Headers"] = "Content-Type"
@@ -426,7 +502,156 @@ def _public_job(job):
     return {k: v for k, v in job.items() if k != "args"}
 
 
+# ── Settings ──────────────────────────────────────────────────────────────────
+
+_DISCOGS_PENDING_TTL_S = 15 * 60
+_pending_discogs = None             # (PendingAuthorization, started_at) or None
+_pending_lock = threading.Lock()
+_PRINTER_URL = re.compile(
+    r"^(tcp://[A-Za-z0-9.-]+(:[0-9]{1,5})?"     # network, as dt_label documents
+    r"|usb://[A-Za-z0-9:./_-]+"                 # brother_ql's pyusb backend
+    r"|file:///[A-Za-z0-9/._-]+)$")             # its linux_kernel backend
+_label_choices_cache = None
+
+
+def _label_choices():
+    """Label profiles and printer models, as dt_label itself knows them."""
+    global _label_choices_cache
+    if _label_choices_cache is None:
+        out = subprocess.run([sys.executable, DT_LABEL, "--list-profiles", "--json"],
+                             capture_output=True, text=True, cwd=SCRIPT_DIR, check=True)
+        _label_choices_cache = json.loads(out.stdout)
+    return _label_choices_cache
+
+
+def _save_printer_config(printer, model, profile):
+    """Save through dt_label, exactly as `dt_label --printer ...` does."""
+    result = subprocess.run(
+        [sys.executable, DT_LABEL, f"--printer={printer}", f"--model={model}",
+         f"--label-profile={profile}"],
+        capture_output=True, text=True, cwd=SCRIPT_DIR)
+    if result.returncode:
+        raise RuntimeError((result.stderr or result.stdout).strip() or "dt_label failed")
+
+
+def _settings_state():
+    import beatport
+    import client_interface
+    import util
+    choices = _label_choices()
+    config = util.load_kv_config(util.userfile("label_config"))
+    token, secret = client_interface.get_user_auth_tokens()
+    return {
+        "discogs":  {"connected": bool(token and secret)},
+        "beatport": beatport.credential_status(),
+        "printer":  {"printer": config.get("printer", ""),
+                     "model":   config.get("model", choices["default_model"]),
+                     "profile": config.get("profile", choices["default_profile"])},
+        "choices":  choices,
+    }
+
+
+@app.route("/settings", methods=["GET"])
+def settings_page():
+    nonce = secrets.token_urlsafe(16)
+    response = Response(_SETTINGS_HTML.replace("{{NONCE}}", nonce),
+                        mimetype="text/html")
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; "
+        "form-action 'none'; connect-src 'self'; "
+        f"script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'")
+    return response
+
+
+@app.route("/api/settings", methods=["GET"])
+def settings_state():
+    return jsonify(_settings_state())
+
+
+@app.route("/api/settings/discogs/begin", methods=["POST"])
+def settings_discogs_begin():
+    global _pending_discogs
+    import client_interface
+    try:
+        pending = client_interface.begin_authorization()
+    except Exception as e:
+        return jsonify({"error": str(e)}), 502
+    if not pending.url.startswith("https://www.discogs.com/"):
+        return jsonify({"error": "Discogs sent an unexpected sign-in link"}), 502
+    with _pending_lock:
+        _pending_discogs = (pending, time.time())
+    return jsonify({"url": pending.url})
+
+
+@app.route("/api/settings/discogs/complete", methods=["POST"])
+def settings_discogs_complete():
+    global _pending_discogs
+    import client_interface
+    with _pending_lock:                     # single use, whatever happens next
+        held, _pending_discogs = _pending_discogs, None
+    if held is None or time.time() - held[1] > _DISCOGS_PENDING_TTL_S:
+        return jsonify({"error": "Start Discogs sign-in again"}), 409
+    code = (request.get_json(silent=True) or {}).get("code", "")
+    if not isinstance(code, str):
+        return jsonify({"error": "code must be text"}), 400
+    try:
+        client_interface.complete_authorization(held[0], code)
+    except client_interface.ClientException as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        return jsonify({"error": str(e)}), 502
+    return jsonify({"connected": True})
+
+
+@app.route("/api/settings/beatport", methods=["POST"])
+def settings_beatport():
+    import beatport
+    body = request.get_json(silent=True) or {}
+    username, password = body.get("username", ""), body.get("password", "")
+    if not isinstance(username, str) or not isinstance(password, str):
+        return jsonify({"error": "username and password must be text"}), 400
+    beatport.update_credentials(username, password)
+    try:
+        beatport.check_connection()
+    except Exception as e:
+        return jsonify({"saved": True, "connected": False, "error": str(e)})
+    return jsonify({"saved": True, "connected": True})
+
+
+@app.route("/api/settings/printer", methods=["POST"])
+def settings_printer():
+    body = request.get_json(silent=True) or {}
+    printer, model, profile = (body.get(k) for k in ("printer", "model", "profile"))
+    if not isinstance(printer, str) or not _PRINTER_URL.match(printer):
+        return jsonify({"error": "Printer address must look like tcp://192.168.1.50:9100"}), 400
+    choices = _label_choices()
+    if model not in choices["models"]:
+        return jsonify({"error": f"Unknown printer model {model!r}"}), 400
+    if profile not in [p["name"] for p in choices["profiles"]]:
+        return jsonify({"error": f"Unknown label profile {profile!r}"}), 400
+    try:
+        _save_printer_config(printer, model, profile)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+    return jsonify({"saved": True})
+
+
+_SETTINGS_HTML = open(os.path.join(SCRIPT_DIR, "settings.html"), encoding="utf-8").read()
+
+
 # ── Entry point ───────────────────────────────────────────────────────────────
+
+def _write_settings_url(port):
+    """Save the settings address where only this user can read it."""
+    import util
+    path = util.userfile("settings_url")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+    os.fchmod(fd, 0o600)
+    os.ftruncate(fd, 0)
+    with os.fdopen(fd, "w") as f:
+        f.write(f"http://localhost:{port}/settings?token={_settings_token}\n")
+    return path
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -434,9 +659,17 @@ def main():
                         help=f"Port to listen on (default: {DEFAULT_PORT})")
     args = parser.parse_args()
 
+    # The menu app passes its own token, so it can open the page; otherwise
+    # each launch makes one.  The address goes to a private file, never to
+    # stdout: under launchd that is server.log, which other users may read.
+    global _settings_token
+    _settings_token = os.environ.get("DT_SETTINGS_TOKEN") or secrets.token_urlsafe(32)
+    url_file = _write_settings_url(args.port)
+
     start_worker()
 
     print(f"dt_server listening on http://localhost:{args.port}")
+    print(f"Settings page address (private): {url_file}")
     print("Press Ctrl-C to stop.")
 
     app.run(host="127.0.0.1", port=args.port, debug=False)

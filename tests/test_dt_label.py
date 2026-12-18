@@ -2153,3 +2153,30 @@ class TestPreviewFileOrder:
     def test_split_filenames_sort_in_print_order(self):
         names = [f"123_{s}.png" for s in self._suffixes(split=True)]
         assert sorted(names) == names
+
+
+# ─── --list-profiles --json: what dt_server's settings page offers ───────────
+
+import json  # noqa: E402
+import subprocess as _subprocess  # noqa: E402
+
+
+def _list_json():
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dt_label")
+    out = _subprocess.run([sys.executable, path, "--list-profiles", "--json"],
+                          capture_output=True, text=True, check=True).stdout
+    return json.loads(out)
+
+
+class TestListProfilesJson:
+    def test_profiles_match_label_profiles(self):
+        data = _list_json()
+        assert [p["name"] for p in data["profiles"]] == list(dt_label.LABEL_PROFILES)
+        assert all(p["description"] for p in data["profiles"])
+        assert data["default_profile"] == dt_label.DEFAULT_PROFILE
+
+    def test_models_come_from_brother_ql(self):
+        import brother_ql.models
+        data = _list_json()
+        assert data["models"] == [m.identifier for m in brother_ql.models.ALL_MODELS]
+        assert data["default_model"] == dt_label.DEFAULT_MODEL in data["models"]

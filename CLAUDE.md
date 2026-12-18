@@ -19,6 +19,7 @@ A Python toolkit for digitising vinyl records and managing a Discogs collection.
 
 ```
 dt_server          Flask HTTP bridge (localhost:5679) for the browser extensions
+settings.html      dt_server's settings page (Discogs, Beatport, printer)
 dt_process         Audio processing pipeline (split → normalise → convert → tag)
 dt_label           Label renderer + printer
 dt_collection      Collection scanner and metadata update tool
@@ -57,6 +58,20 @@ The extension ships for Firefox and Chrome from one set of sources. Everything e
 Chrome requires MV3, which makes the background script a service worker that Chrome terminates after ~30 s idle — so the 1 s `setInterval` badge poll cannot survive there, and `chrome.alarms` has a 60 s floor. The badge is therefore refreshed at the moments that matter (job queued, popup opened, worker woken) with a 1-minute alarm as a backstop; the popup polls at 500 ms whenever it is open, which is when anyone is actually watching. Firefox keeps the 1 s interval, since an MV2 background page persists.
 
 CORS on dt_server echoes back only `moz-extension://` and `chrome-extension://` origins — never a wildcard, and never an `http(s)` origin, since the server binds to localhost where any visited page could otherwise reach it.
+
+**Every route refuses a `Host` that isn't `localhost`, `127.0.0.1` or `[::1]`** (any port). Binding to 127.0.0.1 doesn't stop DNS rebinding: a page on evil.example can point its own name at 127.0.0.1 and read the responses as same-origin, but its requests still say `Host: evil.example`.
+
+### Settings page
+
+`GET /settings?token=…` serves `settings.html`; its script calls `/api/settings` (state) and POSTs to `/api/settings/discogs/begin`, `…/discogs/complete`, `…/beatport` and `…/printer`. They change credentials and the printer, and any web page can send requests to localhost, so `_guard_settings` requires, on every settings route:
+
+- **the per-launch token**, as `?token=` for the page and the `X-DT-Settings-Token` header for the API (never a query parameter there). `main()` takes it from `DT_SETTINGS_TOKEN` (the menu app supplies its own) or makes one, and writes the address to `~/.discogstool/settings_url`, mode 0600. It is never printed: under launchd stdout is `server.log`, which other users may read. Without `main()` (the tests) the token is empty and nothing matches;
+- **no foreign `Origin`**: a request carrying one other than `http://<its own Host>` is refused, the extensions' included;
+- **JSON for POSTs**, which a plain HTML form can't send.
+
+The extension CORS allowance skips these routes. Responses are `no-store` and `Referrer-Policy: no-referrer` (the token is in the page's address, and the page links out to Discogs). The page's CSP is `default-src 'none'` with a per-response nonce for its one inline script and style, plus `frame-ancestors 'none'`. Its script sets text only through `textContent`.
+
+The API never returns the Beatport password (`credential_status()`), or the Discogs request secret: the pending sign-in stays on the server, is single-use and expires after `_DISCOGS_PENDING_TTL_S`. The server passes on only a sign-in link under `https://www.discogs.com/`. Printer settings are saved by running `dt_label --printer= --model= --label-profile=`, so `label_config` has one writer. The choices come from `dt_label --list-profiles --json`, and the address must match `_PRINTER_URL` (tcp, usb or file, nothing that could add a line to `label_config`). `tests/test_dt_server.py` covers each rule. Removing any one of them fails a test.
 
 The extension popup calls `http://localhost:5679/status` (health) and `POST /print` (release_id, profile, preview, split, discs). The server delegates to `dt_label` as a subprocess, serves preview PNGs from a temp dir, and reports Discogs/Beatport credential status in the `/status` response. The popup footer displays two connection dots: Discogs and Beatport. (An Anthropic dot went with the LLM features, below.) `tests/test_dt_server.py` pins the `/status` service key set.
 
