@@ -216,3 +216,11 @@ class TestAbout:
 
     def test_about_is_in_the_menu(self, agents):
         assert "About DiscogsTool…" in _titles(_app())
+
+
+class TestMenuBarIcon:
+    def test_menu_bar_shows_the_template_icon(self, agents):
+        app = _app()
+        assert app.icon == dt_app.MENUBAR_ICON and os.path.exists(app.icon)
+        assert app.template is True
+        assert not app.title          # the icon replaces the "DT" text

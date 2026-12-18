@@ -103,6 +103,14 @@ def main() -> int:
             found = shutil.which(tool)
             assert found and found.startswith(CONTENTS), f"{tool} -> {found}"
 
+    @check("icons")
+    def _():
+        icns = os.path.join(CONTENTS, "Resources", "AppIcon.icns")
+        assert os.path.getsize(icns) > 10_000, icns
+        from PIL import Image
+        with Image.open(os.path.join(APP, "icons", "menubar.tiff")) as img:
+            assert img.n_frames == 2, img.n_frames
+
     @check("libraries load")
     def _():
         for name in ("brother_ql", "discogs_client", "flask", "mutagen", "qrcode",

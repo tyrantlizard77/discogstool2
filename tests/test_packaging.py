@@ -158,3 +158,49 @@ class TestBundleContents:
             assert needed in script
         for tool in ("dt_app", "dt_server") + app_core.CLI_TOOLS:
             assert re.search(rf"\b{tool}\b", script.split("git ls-files", 1)[1].split("rsync", 1)[0])
+
+
+class TestIcons:
+    def test_app_icon_is_in_the_bundle(self):
+        script = _read("packaging", "build_app.sh")
+        assert '"CFBundleIconFile": "AppIcon"' in script
+        assert "AppIcon.icns" in script
+        assert os.path.getsize(os.path.join(PACKAGING, "AppIcon.icns")) > 10_000
+
+    def test_dmg_has_a_volume_icon(self):
+        assert 'VolumeIcon.icns" "$MNT/.VolumeIcon.icns"' in _read("packaging", "build_app.sh")
+
+    def test_app_icon_is_opaque(self):
+        """macOS 26+ puts an app icon with any transparency in a grey frame;
+        opaque full-canvas art gets the system's own mask instead."""
+        from PIL import Image
+        with Image.open(os.path.join(PACKAGING, "AppIcon.icns")) as img:
+            for w, h, scale in img.info["sizes"]:
+                img.size = (w, h)
+                img.load(scale=scale)
+                alpha = img.convert("RGBA").getchannel("A").getextrema()
+                assert alpha == (255, 255), (w, h, scale)
+
+    def test_volume_icon_keeps_the_rounded_tile(self):
+        from PIL import Image
+        with Image.open(os.path.join(PACKAGING, "VolumeIcon.icns")) as img:
+            assert img.convert("RGBA").getchannel("A").getextrema()[0] == 0
+
+    def test_menubar_icon_is_shipped(self):
+        assert "icons/menubar.tiff" in _read("packaging", "build_app.sh")
+
+    def test_menubar_icon_is_a_template(self):
+        """macOS tints a template by its alpha alone, so every visible pixel
+        must be black, and it has 1x and 2x representations."""
+        from PIL import Image
+        with Image.open(os.path.join(ROOT, "icons", "menubar.tiff")) as img:
+            sizes = set()
+            for frame in range(img.n_frames):
+                img.seek(frame)
+                rgba = img.convert("RGBA")
+                sizes.add(rgba.size)
+                black = Image.new("RGBA", rgba.size, (0, 0, 0, 0))
+                black.paste(rgba, (0, 0), rgba)           # visible pixels only
+                assert all(black.getchannel(c).getextrema() == (0, 0) for c in "RGB")
+                assert rgba.getchannel("A").getextrema()[1] == 255
+        assert sizes == {(20, 20), (40, 40)}

@@ -368,6 +368,8 @@ It needs only the Command Line Tools on an Apple Silicon Mac. The app is for **a
 
 - **Licences:** `Resources/licenses/` holds the licence texts of everything native (FFmpeg, normalize and FriBiDi from their tarballs, and python-build-standalone's `licenses/` for what it links statically, OpenSSL included, which only its *full* archive carries, hence the second pinned download), plus `NOTICES.txt`, filled in from `packaging/NOTICES.txt` and the pins. The Python packages keep theirs in their `.dist-info` folders. **About DiscogsTool…** opens it. NOTICES promises the FFmpeg, normalize and FriBiDi tarballs are attached to each GitHub release: attach them (`packaging/.cache/`) when publishing.
 
+- **Icons** come from `packaging/make_icons.py` (Pillow, `iconutil`, `tiffutil`), checked in like the extension's: `AppIcon.icns`, `VolumeIcon.icns` (the DMG's, via `.VolumeIcon.icns` plus the custom-icon Finder flag on a read-write image before compression) and `icons/menubar.tiff` (a black-on-transparent **template** with 1x and 2x images; `dt_app` shows it instead of "DT", falling back to the text if it's missing). **The app icon is opaque and fills its canvas.** macOS 26+ puts any app icon with transparency (the macOS 11 grid's margin, or only rounded corners: both tried) in a grey frame, as a pre-26 icon, and masks opaque full-bleed art to its own shape. The proper fix, an Icon Composer icon compiled by Xcode's `actool`, isn't possible with the Command Line Tools. The cost is a square icon on macOS 15. `TestIcons` pins the opacity: compositing with `paste()` had left the label's antialiased edge see-through, which was enough for the frame.
+
 Sizes (0.1.0): app 252 MB (onnxruntime 85, essentia 46), DMG 65 MB.
 
 ### Removed features

@@ -27,6 +27,9 @@ import rumps
 import app_core
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+# A template image: macOS tints it to suit light and dark menu bars.
+# Drawn by packaging/make_icons.py.
+MENUBAR_ICON = os.path.join(SCRIPT_DIR, "icons", "menubar.tiff")
 STATUS_POLL_S = 30
 SUPERVISE_S = 3
 
@@ -38,7 +41,11 @@ def _open(*args: str) -> None:
 class DiscogsToolApp(rumps.App):
     def __init__(self, bundle: str | None = None, port: int = app_core.DEFAULT_PORT,
                  start: bool = True) -> None:
-        super().__init__(app_core.APP_NAME, title="DT", quit_button=None)
+        if os.path.exists(MENUBAR_ICON):
+            super().__init__(app_core.APP_NAME, icon=MENUBAR_ICON, template=True,
+                             quit_button=None)
+        else:
+            super().__init__(app_core.APP_NAME, title="DT", quit_button=None)
         self.bundle = bundle
         self.port = port
         self.log_path = os.path.join(app_core.log_dir(), "server.log")

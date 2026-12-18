@@ -170,12 +170,13 @@ echo "==> Project files"
 # The scripts and modules the app runs, nothing for development.
 # (glob) makes * stop at /, so *.py is the top-level modules only.
 ( cd "$ROOT" && git ls-files -z -- ':(glob)*.py' dt_app dt_server dt_label \
-    dt_process dt_collection dt_bpm settings.html LICENSE models/LICENSE \
+    dt_process dt_collection dt_bpm settings.html icons/menubar.tiff LICENSE models/LICENSE \
     models/README.md ':(glob)models/*.onnx' packaging/selftest.py \
   | xargs -0 -I{} rsync -R {} "$RES/app/" )
 [[ -f "$RES/app/packaging/selftest.py" && -f "$RES/app/dt_app" ]] || { echo "error: project files missing" >&2; exit 1; }
 
 cp "$NATIVE/ffmpeg" "$NATIVE/normalize" "$RES/bin/"
+cp "$HERE/AppIcon.icns" "$RES/"
 cp "$NATIVE/libfribidi.0.dylib" "$APPDIR/Contents/Frameworks/"
 # Pillow's Raqm dlopens it by this name.
 ln -s libfribidi.0.dylib "$APPDIR/Contents/Frameworks/libfribidi.dylib"
@@ -188,6 +189,7 @@ plistlib.dump({
     "CFBundleName": "DiscogsTool",
     "CFBundleDisplayName": "DiscogsTool",
     "CFBundleExecutable": "DiscogsTool",
+    "CFBundleIconFile": "AppIcon",
     "CFBundlePackageType": "APPL",
     "CFBundleShortVersionString": version,
     "CFBundleVersion": version,
@@ -295,9 +297,20 @@ mkdir -p "$STAGE" "$DIST"
 ditto "$APPDIR" "$STAGE/DiscogsTool.app"
 ln -s /Applications "$STAGE/Applications"
 cp "$HERE/Read Me First.txt" "$STAGE/"
+# Built read-write first, to give the volume the app's icon: the icon file
+# plus the "has custom icon" Finder flag (0x0400) on the volume's root.
+RW="$BUILD/dmg-rw.dmg"
+rm -f "$RW"
 hdiutil create -quiet -volname "DiscogsTool $VERSION" -srcfolder "$STAGE" \
-    -fs HFS+ -format ULMO "$DMG"
-rm -rf "$STAGE"
+    -fs HFS+ -format UDRW "$RW"
+MNT="$(mktemp -d)"
+hdiutil attach -quiet -nobrowse -noautoopen -mountpoint "$MNT" "$RW"
+cp "$HERE/VolumeIcon.icns" "$MNT/.VolumeIcon.icns"
+xattr -wx com.apple.FinderInfo \
+    0000000000000000040000000000000000000000000000000000000000000000 "$MNT"
+hdiutil detach -quiet "$MNT"
+hdiutil convert -quiet "$RW" -format ULMO -o "$DMG"
+rm -rf "$STAGE" "$RW" "$MNT"
 ( cd "$DIST" && shasum -a 256 "$(basename "$DMG")" > "$(basename "$DMG").sha256" )
 du -h "$DMG" | sed 's/^/    dmg: /'
 cat "$DMG.sha256" | sed 's/^/    /'
