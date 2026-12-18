@@ -17,6 +17,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import time
 from unittest.mock import patch, MagicMock
@@ -729,6 +730,7 @@ class TestSettingsPrinter:
 
     @pytest.mark.parametrize("printer", [
         "tcp://ql.local:9100\nprofile=dk22243",   # would add a line to label_config
+        "tcp://ql.local:9100\n",                  # `$` matches before a final newline
         "tcp://ql local:9100",
         "--label-profile=dk22243",
         "http://ql.local",
@@ -754,6 +756,45 @@ class TestSettingsPrinter:
             assert self._post(client, model="QL-9999").status_code == 400
             assert self._post(client, profile="dk9999").status_code == 400
         save.assert_not_called()
+
+
+class TestSettingsPrinterSearch:
+    FOUND = [{"name": "Brother QL-1110NWB", "address": "tcp://BRN94DDF8A9C192.local:9100",
+              "model": "QL-1110NWB"}]
+
+    def _run(self, printers):
+        def run(cmd, **kw):
+            assert "--find-printers" in cmd and "--json" in cmd
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"printers": printers}), "")
+        return patch.object(dt_server.subprocess, "run", side_effect=run)
+
+    def test_needs_the_token(self, client, token):
+        with self._run(self.FOUND) as run:
+            assert client.get("/api/settings/printers").status_code == 403
+        run.assert_not_called()
+
+    def test_lists_what_dt_label_finds(self, client, token, choices):
+        with self._run(self.FOUND):
+            r = client.get("/api/settings/printers", headers=_auth())
+        assert r.status_code == 200
+        assert r.get_json() == {"printers": self.FOUND}
+
+    def test_only_what_could_be_saved_is_offered(self, client, token, choices):
+        """The same rules as saving: an address _PRINTER_URL accepts and a
+        model dt_label knows."""
+        odd = [{"name": "x", "address": "tcp://h.local:9100\nprofile=x", "model": "QL-700"},
+               {"name": "y", "address": "tcp://h.local:9100", "model": "HL-L2460DW"},
+               {"name": 5, "address": "tcp://h.local:9100", "model": "QL-700"},
+               {"name": "z", "address": "tcp://h.local:9100\n", "model": "QL-700"}]
+        with self._run(self.FOUND + odd):
+            r = client.get("/api/settings/printers", headers=_auth())
+        assert r.get_json() == {"printers": self.FOUND}
+
+    def test_a_failed_search_is_an_empty_list(self, client, token, choices):
+        with patch.object(dt_server.subprocess, "run",
+                          side_effect=subprocess.TimeoutExpired("dt_label", 10)):
+            r = client.get("/api/settings/printers", headers=_auth())
+        assert r.status_code == 200 and r.get_json() == {"printers": []}
 
 
 class TestSettingsHeaders:

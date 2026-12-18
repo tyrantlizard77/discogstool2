@@ -57,13 +57,21 @@
 
 <section>
   <h2>Label printer</h2>
-  <label for="pr-url">Printer address</label>
-  <input id="pr-url" placeholder="tcp://192.168.1.50:9100" spellcheck="false">
+  <label for="pr-pick">Printer</label>
+  <select id="pr-pick"></select>
+  <p id="pr-found" class="hint"></p>
+  <div id="pr-manual" hidden>
+    <label for="pr-url">Printer address</label>
+    <input id="pr-url" placeholder="tcp://192.168.1.50:9100" spellcheck="false">
+  </div>
   <label for="pr-model">Model</label>
   <select id="pr-model"></select>
-  <label for="pr-profile">Labels</label>
-  <select id="pr-profile"></select>
+  <div id="pr-profile-row">
+    <label for="pr-profile">Labels</label>
+    <select id="pr-profile"></select>
+  </div>
   <button id="pr-save" type="button">Save</button>
+  <button id="pr-find" type="button">Search again</button>
   <p id="pr-msg" class="msg"></p>
 </section>
 
@@ -113,11 +121,52 @@ async function load() {
   $("bp-pass").value = "";
   $("bp-pass").placeholder = s.beatport.password_set ? "Saved (leave blank to keep)" : "";
   dot("beatport-dot", s.beatport.username && s.beatport.password_set ? null : false);
+  saved = s.printer;
   $("pr-url").value = s.printer.printer;
   fill($("pr-model"), s.choices.models.map((m) => [m, m]), s.printer.model);
   fill($("pr-profile"), s.choices.profiles.map((p) => [p.name, `${p.name} — ${p.description}`]),
        s.printer.profile);
+  $("pr-profile-row").hidden = s.choices.profiles.length < 2;
+  showPrinters();
 }
+
+// ── Printer menu: label printers found on the network, by the names macOS ──
+// shows, plus the saved address if it wasn't found, plus "Other address…".
+const OTHER = "";
+let saved = { printer: "" };
+let found = [];
+
+function showPrinters() {
+  const opts = found.map((p) => [p.address, p.name]);
+  if (saved.printer && !found.some((p) => p.address === saved.printer)) {
+    opts.push([saved.printer, `${saved.printer} (saved)`]);
+  }
+  opts.push([OTHER, "Other address…"]);
+  fill($("pr-pick"), opts, saved.printer || (found[0] ? found[0].address : OTHER));
+  printerPicked(!saved.printer);
+}
+
+function printerPicked(setModel) {
+  const value = $("pr-pick").value;
+  $("pr-manual").hidden = value !== OTHER;
+  const p = found.find((f) => f.address === value);
+  if (p && setModel) $("pr-model").value = p.model;
+}
+
+async function findPrinters() {
+  $("pr-find").disabled = true;
+  $("pr-found").textContent = "Looking for label printers on your network…";
+  try { found = (await api("/api/settings/printers")).printers; }
+  catch (e) { found = []; }
+  $("pr-found").textContent = found.length ? "" :
+    "No label printers found on your network. Check the printer is on and on the " +
+    "same network, or choose Other address.";
+  $("pr-find").disabled = false;
+  showPrinters();
+}
+
+$("pr-pick").addEventListener("change", () => printerPicked(true));
+$("pr-find").addEventListener("click", findPrinters);
 
 $("discogs-begin").addEventListener("click", async () => {
   say("discogs-msg", "Asking Discogs…");
@@ -156,15 +205,18 @@ $("bp-save").addEventListener("click", async () => {
 });
 
 $("pr-save").addEventListener("click", async () => {
+  const pick = $("pr-pick").value;
+  const printer = pick === OTHER ? $("pr-url").value.trim() : pick;
   try {
-    await api("/api/settings/printer", { printer: $("pr-url").value.trim(),
-                                         model: $("pr-model").value,
+    await api("/api/settings/printer", { printer, model: $("pr-model").value,
                                          profile: $("pr-profile").value });
+    saved = { printer };
+    showPrinters();
     say("pr-msg", "Saved.", true);
   } catch (e) { say("pr-msg", e.message, false); }
 });
 
-load().catch((e) => say("discogs-msg", e.message, false));
+load().then(findPrinters).catch((e) => say("discogs-msg", e.message, false));
 </script>
 </body>
 </html>

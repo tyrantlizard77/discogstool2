@@ -2159,3 +2159,91 @@ class TestDroppedProfile:
         profile = LABEL_PROFILES["dk22243"]
         img = render_label(release, tracks, profile, False)
         assert img.height == _layout_height(release, tracks, profile, False)
+
+
+# ─── --find-printers: label printers on the network, by the names macOS shows ──
+
+# Captured from `ippfind _pdl-datastream._tcp` on a network with a QL-1110NWB
+# and a Brother laser, fields tab-separated as find_label_printers asks.
+_IPPFIND = ("Brother HL-L2460DW\tBRN94DDF83F1211.local\t9100\tBrother HL-L2460DW\n"
+            "Brother QL-1110NWB\tBRN94DDF8A9C192.local\t9100\tBrother QL-1110NWB\n")
+_MODELS = ["QL-700", "QL-820NWB", "QL-1100", "QL-1110NWB", "QL-1115NWB"]
+
+
+class TestParseIppfind:
+    def test_finds_the_label_printer_and_not_the_laser(self):
+        """A raster label sent to a laser prints pages of garbage, so only
+        printers dt_label has a model for are offered."""
+        assert dt_label._parse_ippfind(_IPPFIND, _MODELS) == [
+            {"name": "Brother QL-1110NWB", "address": "tcp://BRN94DDF8A9C192.local:9100",
+             "model": "QL-1110NWB"}]
+
+    def test_a_renamed_printer_is_known_by_its_ty_record(self):
+        out = "Label printer\tBRN1.local.\t9100\tBrother QL-820NWB\n"
+        assert dt_label._parse_ippfind(out, _MODELS) == [
+            {"name": "Label printer", "address": "tcp://BRN1.local:9100",
+             "model": "QL-820NWB"}]
+
+    def test_longest_model_wins(self):
+        """QL-820NWBc is sold as such; it is brother_ql's QL-820NWB, not
+        whatever shorter identifier also happens to match."""
+        out = "Brother QL-820NWBc\th.local\t9100\t\n"
+        assert dt_label._parse_ippfind(out, _MODELS + ["QL-820"])[0]["model"] == "QL-820NWB"
+
+    def test_model_must_start_a_word(self):
+        out = "Brother XQL-700\th.local\t9100\t\n"
+        assert dt_label._parse_ippfind(out, _MODELS) == []
+
+    def test_one_entry_per_address(self):
+        """macOS reports a printer once per network interface."""
+        assert len(dt_label._parse_ippfind(_IPPFIND * 2, _MODELS)) == 1
+
+    @pytest.mark.parametrize("line", [
+        "Brother QL-700\tevil host;rm\t9100\tBrother QL-700",     # not a host name
+        "Brother QL-700\th.local\tnine\tBrother QL-700",          # not a port
+        "Brother QL-700\th.local\t9100",                          # a field short
+        "Brother QL-700\th.local\t9100\tx\ty",                    # a tab in a name
+        "Brother QL-700\t\t9100\tBrother QL-700",                 # no host
+    ])
+    def test_anything_odd_is_dropped(self, line):
+        """Names come off the network; nothing that wouldn't make a plain
+        tcp:// address gets through."""
+        assert dt_label._parse_ippfind(line + "\n", _MODELS) == []
+
+
+class TestFindLabelPrinters:
+    def test_runs_ippfind_for_raw_print_services(self):
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append((cmd, kw))
+            return _subprocess.CompletedProcess(cmd, 0, _IPPFIND, "")
+        found = dt_label.find_label_printers(_MODELS, run=run, which=lambda n: "/usr/bin/ippfind")
+        assert [p["model"] for p in found] == ["QL-1110NWB"]
+        cmd, kw = calls[0]
+        assert cmd[:2] == ["/usr/bin/ippfind", "_pdl-datastream._tcp"]
+        assert "-T" in cmd and kw.get("timeout")
+
+    def test_no_ippfind_finds_nothing(self):
+        assert dt_label.find_label_printers(_MODELS, run=None, which=lambda n: None) == []
+
+    def test_a_hung_ippfind_finds_nothing(self):
+        def run(cmd, **kw):
+            raise _subprocess.TimeoutExpired(cmd, kw["timeout"])
+        assert dt_label.find_label_printers(_MODELS, run=run,
+                                            which=lambda n: "/usr/bin/ippfind") == []
+
+    def test_cli_json(self, tmp_path):
+        """`dt_label --find-printers --json`, as dt_server runs it, with a
+        stand-in ippfind so nothing goes onto the network."""
+        fake = tmp_path / "ippfind"
+        fake.write_text("#!/bin/sh\nprintf '%s' \"$DT_FAKE_IPPFIND\"\n")
+        fake.chmod(0o755)
+        env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+               "DT_FAKE_IPPFIND": _IPPFIND}
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dt_label")
+        out = _subprocess.run([sys.executable, path, "--find-printers", "--json"],
+                              capture_output=True, text=True, check=True, env=env).stdout
+        assert json.loads(out) == {"printers": [
+            {"name": "Brother QL-1110NWB", "address": "tcp://BRN94DDF8A9C192.local:9100",
+             "model": "QL-1110NWB"}]}

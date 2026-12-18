@@ -623,7 +623,7 @@ def settings_beatport():
 def settings_printer():
     body = request.get_json(silent=True) or {}
     printer, model, profile = (body.get(k) for k in ("printer", "model", "profile"))
-    if not isinstance(printer, str) or not _PRINTER_URL.match(printer):
+    if not isinstance(printer, str) or not _PRINTER_URL.fullmatch(printer):
         return jsonify({"error": "Printer address must look like tcp://192.168.1.50:9100"}), 400
     choices = _label_choices()
     if model not in choices["models"]:
@@ -635,6 +635,25 @@ def settings_printer():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
     return jsonify({"saved": True})
+
+
+@app.route("/api/settings/printers", methods=["GET"])
+def settings_printers():
+    """Label printers on the network, found by dt_label (Bonjour, ~2 s).
+    Only what the save route would accept is offered."""
+    models = _label_choices()["models"]
+    try:
+        out = subprocess.run([sys.executable, DT_LABEL, "--find-printers", "--json"],
+                             capture_output=True, text=True, cwd=SCRIPT_DIR, timeout=20)
+        found = json.loads(out.stdout)["printers"]
+    except Exception:
+        found = []
+    printers = [{"name": p["name"], "address": p["address"], "model": p["model"]}
+                for p in found
+                if isinstance(p, dict) and isinstance(p.get("name"), str)
+                and isinstance(p.get("address"), str) and _PRINTER_URL.fullmatch(p["address"])
+                and p.get("model") in models]
+    return jsonify({"printers": printers})
 
 
 _SETTINGS_HTML = open(os.path.join(SCRIPT_DIR, "settings.html"), encoding="utf-8").read()

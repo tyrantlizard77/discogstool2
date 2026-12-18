@@ -12,6 +12,7 @@ Options:
     --model MODEL           Printer model (default: QL-1110NWB, saved)
     --label-profile NAME    Label size profile name (default: dk22243, saved)
     --list-profiles         List available label size profiles and exit
+    --find-printers         List label printers on the network and exit
     --no-bpm                Skip Beatport BPM lookup (faster, blank write zones)
     --discs N [N …]        With --split: only print these disc numbers (e.g. --discs 3)
     --delay SECS            Seconds to wait between labels when printing multiple (default: 2)
@@ -25,7 +26,9 @@ import re
 import time
 import json
 import math
+import shutil
 import socket
+import subprocess
 import argparse
 import functools
 import unicodedata
@@ -1371,6 +1374,62 @@ def _partially_written(exc):
     return isinstance(exc, (TimeoutError, socket.timeout))
 
 
+# ── Finding printers ──────────────────────────────────────────────────────────
+#
+# A network QL printer advertises raw printing (port 9100, what _send_raster
+# speaks) over Bonjour as _pdl-datastream._tcp, under the name System Settings
+# shows for it.  ippfind (CUPS, in macOS) browses and resolves in one call and
+# exits by itself; dns-sd never exits.
+
+_FIND_SECONDS = 2
+_HOSTNAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$")
+
+
+def _model_in(text, models):
+    """The longest known model named in text, starting a word, or None."""
+    for model in sorted(models, key=len, reverse=True):
+        if re.search(r"(?<![A-Za-z0-9])" + re.escape(model), text, re.IGNORECASE):
+            return model
+    return None
+
+
+def _parse_ippfind(output, models):
+    """[{name, address, model}] from ippfind lines of name, host, port and the
+    ty TXT record, tab-separated.  Only printers with a known model are kept:
+    a label raster sent to a laser prints pages of garbage."""
+    found, seen = [], set()
+    for line in output.splitlines():
+        fields = line.split("\t")
+        if len(fields) != 4:
+            continue
+        name, host, port, ty = fields
+        host = host.rstrip(".")
+        if not _HOSTNAME.match(host) or not port.isdigit() or not 0 < int(port) < 65536:
+            continue
+        model = _model_in(name, models) or _model_in(ty, models)
+        address = f"tcp://{host}:{int(port)}"
+        if model and address not in seen:
+            seen.add(address)
+            found.append({"name": name, "address": address, "model": model})
+    return found
+
+
+def find_label_printers(models, *, run=subprocess.run, which=shutil.which):
+    """Label printers on the local network, by their Bonjour names.  Empty if
+    ippfind is missing or fails: the address can always be typed instead."""
+    ippfind = which("ippfind")
+    if not ippfind:
+        return []
+    cmd = [ippfind, "_pdl-datastream._tcp", "-T", str(_FIND_SECONDS),
+           "--exec", "printf", "%s\\t%s\\t%s\\t%s\\n",
+           "{service_name}", "{service_hostname}", "{service_port}", "{txt_ty}", ";"]
+    try:
+        out = run(cmd, capture_output=True, text=True, timeout=_FIND_SECONDS + 8)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return _parse_ippfind(out.stdout or "", models)
+
+
 # ── CLI ───────────────────────────────────────────────────────────────────────
 
 def parse_release_id(value):
@@ -1572,9 +1631,11 @@ def main():
                         help=f"Label size profile (default: {DEFAULT_PROFILE}, saved)")
     parser.add_argument("--list-profiles", action="store_true",
                         help="List available label profiles and exit")
+    parser.add_argument("--find-printers", action="store_true",
+                        help="List label printers on the network and exit")
     parser.add_argument("--json", action="store_true",
-                        help="With --list-profiles: print profiles and printer "
-                             "models as JSON (used by dt_server's settings page)")
+                        help="With --list-profiles or --find-printers: print JSON "
+                             "(used by dt_server's settings page)")
     parser.add_argument("--no-bpm", action="store_true",
                         help="Skip Beatport BPM lookup (faster, blank write zones only)")
     parser.add_argument("--discs", metavar="N", type=int, nargs="+",
@@ -1597,6 +1658,18 @@ def main():
             "models": [m.identifier for m in brother_ql.models.ALL_MODELS],
             "default_model": DEFAULT_MODEL,
         }))
+        sys.exit(0)
+
+    if args.find_printers:
+        import brother_ql.models
+        printers = find_label_printers([m.identifier for m in brother_ql.models.ALL_MODELS])
+        if args.json:
+            print(json.dumps({"printers": printers}))
+        elif not printers:
+            print("No label printers found on the network.")
+        for p in [] if args.json else printers:
+            print(f"  {p['name']}  ({p['model']})\n    dt_label --printer {p['address']} "
+                  f"--model {p['model']}")
         sys.exit(0)
 
     if args.list_profiles:

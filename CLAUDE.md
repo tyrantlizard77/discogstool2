@@ -74,7 +74,7 @@ CORS on dt_server echoes back only `moz-extension://` and `chrome-extension://` 
 
 The extension CORS allowance skips these routes. Responses are `no-store` and `Referrer-Policy: no-referrer` (the token is in the page's address, and the page links out to Discogs). The page's CSP is `default-src 'none'` with a per-response nonce for its one inline script and style, plus `frame-ancestors 'none'`. Its script sets text only through `textContent`.
 
-The API never returns the Beatport password (`credential_status()`), or the Discogs request secret: the pending sign-in stays on the server, is single-use and expires after `_DISCOGS_PENDING_TTL_S`. The server passes on only a sign-in link under `https://www.discogs.com/`. Printer settings are saved by running `dt_label --printer= --model= --label-profile=`, so `label_config` has one writer. The choices come from `dt_label --list-profiles --json`, and the address must match `_PRINTER_URL` (tcp, usb or file, nothing that could add a line to `label_config`). `tests/test_dt_server.py` covers each rule. Removing any one of them fails a test.
+The API never returns the Beatport password (`credential_status()`), or the Discogs request secret: the pending sign-in stays on the server, is single-use and expires after `_DISCOGS_PENDING_TTL_S`. The server passes on only a sign-in link under `https://www.discogs.com/`. Printer settings are saved by running `dt_label --printer= --model= --label-profile=`, so `label_config` has one writer. The choices come from `dt_label --list-profiles --json`, and the address must match `_PRINTER_URL` in full (`fullmatch`: tcp, usb or file, nothing that could add a line to `label_config`; `match` let a trailing newline through, since `$` matches before one). `tests/test_dt_server.py` covers each rule. Removing any one of them fails a test.
 
 The extension popup calls `http://localhost:5679/status` (health) and `POST /print` (release_id, profile, preview, split, discs). The server delegates to `dt_label` as a subprocess, serves preview PNGs from a temp dir, and reports Discogs/Beatport credential status in the `/status` response. The popup footer displays two connection dots: Discogs and Beatport. (An Anthropic dot went with the LLM features, below.) `tests/test_dt_server.py` pins the `/status` service key set.
 
@@ -307,9 +307,12 @@ That rule is enforced. `conftest.py`'s autouse `_no_network` patches `socket.get
 `--printer`, `--model`, and `--label-profile` persist to `~/.discogstool/label_config` and can be used without a release ID, which saves and exits:
 
 ```bash
+./dt_label --find-printers       # label printers on the network, with the command to save each
 ./dt_label --printer tcp://brn94ddf8a9c192.local:9100
 ./dt_label --model QL-1110NWB --label-profile dk22243
 ```
+
+**Finding printers.** A network QL printer advertises raw printing (port 9100, what `_send_raster` speaks) over Bonjour as `_pdl-datastream._tcp`, under the name System Settings shows for it. `find_label_printers()` asks `ippfind` (CUPS, part of macOS) to browse and resolve for 2 s; `dns-sd` would do it too but never exits. Only names containing a brother_ql model identifier are kept (longest first, starting a word, checked in the service name and then its `ty` record), because a label raster sent to a laser prints pages of garbage. The Settings page lists them by name through `GET /api/settings/printers`, which runs `dt_label --find-printers --json` and offers only entries the save route would accept, with "Other address…" for anything not found. Printing itself does not go through macOS's queue: that is AirPrint, which would rescale the label and cut it its own way.
 
 Config is loaded and saved *before* the release-argument validation runs, so a config-only invocation isn't rejected for lacking a release ID. Keys merge — setting one leaves the others intact.
 
