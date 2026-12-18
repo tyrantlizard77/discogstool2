@@ -175,6 +175,12 @@ all three certifications.
 
 **Privacy policy URL:** not needed, since no user data is collected.
 
+## Account
+
+The dashboard's **Settings** page (the account's, not the item's) needs a
+contact email, verified through the link Google sends, before anything can
+be published.
+
 ## Distribution
 
 **Visibility: Unlisted.** Then **Submit for review**. Publishing once by hand

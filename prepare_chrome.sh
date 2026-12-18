@@ -42,8 +42,9 @@ cat <<MSG
 
 Ready in dist/chrome-store/. Now, in the dashboard (https://chrome.google.com/webstore/devconsole/):
 
-  1. First time only: register (one-off fee) and turn on 2-Step Verification
-     for the Google account.
+  1. First time only: register (one-off fee), turn on 2-Step Verification
+     for the Google account, and on the Settings page enter a contact email
+     and verify it (the dashboard won't publish anything until it is).
   2. Add new item > upload $(basename "$ZIP").
   3. Fill in Store listing, Privacy and Distribution from listing.md, with the
      images from this folder. Visibility: Unlisted. Submit for review.

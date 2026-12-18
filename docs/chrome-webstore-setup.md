@@ -36,7 +36,9 @@ In the [Developer Dashboard](https://chrome.google.com/webstore/devconsole/):
 
 1. First time only: register (a one-off fee) and turn on **2-Step
    Verification** for the Google account. Publishing is blocked without it,
-   and the error doesn't say so clearly.
+   and the error doesn't say so clearly. Then, on the dashboard's
+   **Settings** page, enter the publisher's **contact email** and verify it
+   (Google emails a link): nothing publishes until that's done either.
 2. **Add new item** and upload the zip.
 3. Fill in **Store listing**, **Privacy** and **Distribution** from
    `listing.md`, with the images from the same folder. Visibility:
