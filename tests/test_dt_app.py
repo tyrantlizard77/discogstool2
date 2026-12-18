@@ -149,3 +149,31 @@ class TestActions:
              patch.object(dt_app.rumps, "quit_application"):
             app.quit(None)
         stop.assert_called_once()
+
+
+class TestAbout:
+    def test_about_names_the_version_and_licence(self, agents):
+        with patch.object(dt_app.rumps, "alert", return_value=0) as alert, \
+             patch.object(dt_app, "_open") as opened:
+            _app().about(None)
+        title, message = alert.call_args[0][:2]
+        assert app_core.APP_VERSION in title
+        assert "GPL" in message
+        opened.assert_not_called()
+
+    def test_about_opens_the_bundled_notices(self, agents):
+        with patch.object(dt_app.rumps, "alert", return_value=1), \
+             patch.object(dt_app, "_open") as opened:
+            _app().about(None)
+        opened.assert_called_once_with(
+            BUNDLE + "/Contents/Resources/licenses/NOTICES.txt")
+
+    def test_about_from_a_checkout_offers_no_notices(self, agents):
+        with patch.object(dt_app.rumps, "alert", return_value=1) as alert, \
+             patch.object(dt_app, "_open") as opened:
+            _app(bundle=None).about(None)
+        assert "cancel" not in alert.call_args.kwargs
+        opened.assert_not_called()
+
+    def test_about_is_in_the_menu(self, agents):
+        assert "About DiscogsTool…" in _titles(_app())

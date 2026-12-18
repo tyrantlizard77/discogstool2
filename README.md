@@ -15,7 +15,23 @@ discogstool2 helps you process audio recordings from vinyl records and automatic
 - **Cover Art**: Automatically downloads and embeds album artwork
 - **Format Support**: Handles WAV, FLAC, MP3, M4A, AAC, and AIFF files
 - **Local Caching**: SQLite database caches Discogs API responses to minimize API calls
-- **Firefox Extension**: One-click label printing from any Discogs release page
+- **Browser Extension** (Firefox and Chrome): one-click label printing from any Discogs release page
+- **Mac app**: a menu-bar app on a DMG with everything included (see [Installing the Mac app](#installing-the-mac-app))
+
+## Installing the Mac app
+
+On a Mac with Apple Silicon and macOS 15 or later, you don't need anything below this section: the app includes Python, ffmpeg, normalize and everything else.
+
+1. Download `DiscogsTool-<version>.dmg` from the [latest release](https://github.com/tyrantlizard77/discogstool2/releases/latest), open it and drag **DiscogsTool** into **Applications**.
+2. Open it. macOS says it "could not verify" DiscogsTool, because the app isn't notarised by Apple (that needs a paid developer account). Click **Done**.
+3. Open **System Settings › Privacy & Security**, scroll to the message about DiscogsTool and click **Open Anyway**, then confirm. This is needed once.
+   In Terminal, `xattr -dr com.apple.quarantine /Applications/DiscogsTool.app` does the same.
+4. DiscogsTool runs in the menu bar (**DT**). Choose **Settings…** to connect Discogs and Beatport and set up your label printer.
+5. **Get the Browser Extension…** in the same menu leads to the extension, and **Install Command-Line Tools…** puts `dt_label`, `dt_process`, `dt_collection` and `dt_bpm` on your PATH.
+
+Settings and caches live in `~/.discogstool`, as they do for a source install, so moving between the two keeps them. If you used `install_server.sh` before, the app offers to remove that server, since both use the same port. The server's log is in `~/Library/Logs/DiscogsTool/server.log` (**Open Log**).
+
+The rest of this README is about running from source.
 
 ## Prerequisites
 

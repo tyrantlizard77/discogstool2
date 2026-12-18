@@ -7,6 +7,12 @@ PBS_VERSION="3.13.18+20261210"
 PBS_FILE="cpython-${PBS_VERSION}-aarch64-apple-darwin-install_only_stripped.tar.gz"
 PBS_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261210/cpython-3.13.18%2B20261210-aarch64-apple-darwin-install_only_stripped.tar.gz"
 PBS_SHA256="8c4a13c2e1f8cd5baad0c25c9a0d8a68b916805d0aa1078a62861d32ec0058f1"
+# The same build's "full" archive: only its licenses/ is used, because the
+# install_only archive leaves out the licences of what it links statically
+# (OpenSSL, sqlite, libedit, mpdecimal…).
+PBS_FULL_FILE="cpython-${PBS_VERSION}-aarch64-apple-darwin-pgo+lto-full.tar.zst"
+PBS_FULL_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261210/cpython-3.13.18%2B20261210-aarch64-apple-darwin-pgo%2Blto-full.tar.zst"
+PBS_FULL_SHA256="024dfdb19b3be1cf897a5b3bd9f2b38bc757f57b8f3be298f65c2eae8e5a3ea8"
 
 FFMPEG_VERSION="9.1"
 FFMPEG_FILE="ffmpeg-${FFMPEG_VERSION}.tar.xz"

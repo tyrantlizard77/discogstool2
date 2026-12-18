@@ -108,12 +108,27 @@ class TestLock:
 class TestPins:
     def test_hashes_look_like_sha256(self):
         pins = dict(re.findall(r'^(\w+_SHA256)="([^"]*)"', _read("packaging", "pins.sh"), re.M))
-        assert set(pins) == {"PBS_SHA256", "FFMPEG_SHA256", "NORMALIZE_SHA256", "FRIBIDI_SHA256"}
+        assert set(pins) == {"PBS_SHA256", "PBS_FULL_SHA256", "FFMPEG_SHA256",
+                             "NORMALIZE_SHA256", "FRIBIDI_SHA256"}
         for value in pins.values():
             assert re.fullmatch(r"[0-9a-f]{64}", value)
 
     def test_bundled_python_matches_the_lock(self):
         assert 'PBS_VERSION="3.13.' in _read("packaging", "pins.sh")
+
+
+class TestNotices:
+    def test_every_placeholder_has_a_value(self):
+        """build_app.sh fills NOTICES.txt from the pins; a typo would stop
+        the build, so catch it here first."""
+        names = set(re.findall(r"@(\w+)@", _read("packaging", "NOTICES.txt")))
+        pins = set(re.findall(r"^(\w+)=", _read("packaging", "pins.sh"), re.M))
+        assert names - pins == {"VERSION"}
+
+    def test_every_native_component_is_named(self):
+        text = _read("packaging", "NOTICES.txt")
+        for pin in ("@FFMPEG_URL@", "@NORMALIZE_URL@", "@FRIBIDI_URL@", "@PBS_URL@"):
+            assert pin in text
 
 
 class TestLauncher:

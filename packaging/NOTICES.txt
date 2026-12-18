@@ -1,0 +1,57 @@
+DiscogsTool @VERSION@: licences and source code
+==============================================
+
+DiscogsTool is free software, licensed under the GNU General Public License
+version 3 (DiscogsTool-LICENSE.txt). Its source code, including the script
+that builds this app from the components below (packaging/build_app.sh), is
+at https://github.com/tyrantlizard77/discogstool2, tag v@VERSION@.
+
+The app also contains the following software. The source of FFmpeg,
+normalize and FriBiDi, exactly as built, is attached to the GitHub release
+for this version, as well as being available from the address given.
+
+Python @PBS_VERSION@ (python-build-standalone)
+    Python Software Foundation License, plus the licences of the libraries
+    linked into it (OpenSSL: Apache 2.0; SQLite: public domain; and others).
+    Texts: python/
+    Built from CPython's source (https://www.python.org/downloads/source/)
+    by python-build-standalone (https://github.com/astral-sh/python-build-standalone).
+    Binary: @PBS_URL@
+    SHA-256 @PBS_SHA256@
+
+FFmpeg @FFMPEG_VERSION@
+    GNU Lesser General Public License 2.1 or later. Built without any GPL
+    or non-free components, configured with only the audio formats
+    DiscogsTool uses (see FF_* in packaging/build_app.sh).
+    Texts: ffmpeg/
+    Source: @FFMPEG_URL@
+    SHA-256 @FFMPEG_SHA256@
+
+normalize @NORMALIZE_VERSION@
+    GNU General Public License 2 or later. Built unmodified, without MP3
+    support (--without-mad --without-audiofile).
+    Text: normalize/COPYING
+    Source: @NORMALIZE_URL@
+    SHA-256 @NORMALIZE_SHA256@
+
+GNU FriBiDi @FRIBIDI_VERSION@
+    GNU Lesser General Public License 2.1 or later. Built unmodified, as a
+    shared library (Contents/Frameworks), which may be replaced.
+    Text: fribidi/COPYING
+    Source: @FRIBIDI_URL@
+    SHA-256 @FRIBIDI_SHA256@
+
+Essentia, and the TempoCNN model deepsquare-k16-3
+    GNU Affero General Public License 3. The model is converted to ONNX;
+    its provenance and conversion script are in app/models/README.md.
+    Text: app/models/LICENSE
+
+Python packages (numpy, onnxruntime, Pillow, Flask, PyObjC, rumps and the
+rest of requirements.txt)
+    Each under its own licence, which is in its folder
+    python/lib/python3.13/site-packages/<package>.dist-info. ONNX Runtime's
+    third-party notices are in site-packages/onnxruntime/ThirdPartyNotices.txt.
+    Versions and hashes: packaging/requirements-app.lock in the source.
+
+Paths above are relative to DiscogsTool.app/Contents/Resources/licenses,
+except python/lib/… and app/…, which are relative to Contents/Resources.

@@ -90,6 +90,7 @@ The extension popup calls `http://localhost:5679/status` (health) and `POST /pri
 - **The old `install_server.sh` agent** (`com.discogstool.server`) runs a source checkout's `dt_server` on the same port. At launch the app offers to remove it (`launchctl bootout` + delete the plist); settings and caches are kept. If the port is still taken it reports that instead of fighting for it.
 - **Start at Login** writes `~/Library/LaunchAgents/com.discogstool.app.plist`, which runs `open -a <app>`, with no `KeepAlive`, so quitting stays quit.
 - **Install Command-Line Tools** links `dt_label`, `dt_process`, `dt_collection` and `dt_bpm` to the app's launcher, which dispatches on the name it was run by. It goes to `/usr/local/bin` through an administrator prompt (`admin_link_command`, paths shell- and AppleScript-quoted), or to `~/.local/bin` if that is declined. It replaces links to any DiscogsTool launcher, but never someone else's file or link (such as one into a source checkout), and lists those as conflicts.
+- **About DiscogsTool…** shows the version and, in the bundle, opens `Resources/licenses/NOTICES.txt`.
 - **Check for Updates** reads GitHub's latest release for `GITHUB_REPO` (public) and compares plain `vX.Y.Z` tags with `APP_VERSION`; drafts and pre-releases are ignored. It only opens the release page; nothing installs itself.
 - **Start at Login** and **Install Command-Line Tools** need `DT_APP_BUNDLE`, which the bundle's launcher sets. Run from a checkout (`.venv/bin/python dt_app --port 5691`), they are disabled.
 
@@ -364,6 +365,8 @@ It needs only the Command Line Tools on an Apple Silicon Mac. The app is for **a
 - **Trimmed:** Tcl/Tk, the stdlib tests, IDLE, pip, headers, numpy's tests, and essentia's Python 2 leftovers (`extractor/`, `weka/`), which no Python 3 can import and which broke `compileall`. Universal binaries are thinned to arm64. Bytecode is precompiled (`unchecked-hash`) because the app must not write into its signed bundle.
 - **Signing:** every Mach-O deepest-first, then the bundle, `codesign -s -`. Not hardened, which is what lets the DYLD variable through.
 - **The self-test** runs in a throwaway HOME with HTTP(S) proxied to a closed port. It checks the bundle's own ffmpeg/normalize are found, the libraries load (essentia's TempoCNN input, the ONNX model, Raqm, rumps), `dt_process`'s own functions normalise/encode/decode a 24-bit FLAC, and a real `dt_label --preview` subprocess draws a label with Devanagari in it. Then `codesign --verify` proves it left the bundle untouched. Removing libfribidi, either binary, the model, onnxruntime or rumps, or replacing ffmpeg, each fails it.
+
+- **Licences:** `Resources/licenses/` holds the licence texts of everything native (FFmpeg, normalize and FriBiDi from their tarballs, and python-build-standalone's `licenses/` for what it links statically, OpenSSL included, which only its *full* archive carries, hence the second pinned download), plus `NOTICES.txt`, filled in from `packaging/NOTICES.txt` and the pins. The Python packages keep theirs in their `.dist-info` folders. **About DiscogsTool…** opens it. NOTICES promises the FFmpeg, normalize and FriBiDi tarballs are attached to each GitHub release: attach them (`packaging/.cache/`) when publishing.
 
 Sizes (0.1.0): app 252 MB (onnxruntime 85, essentia 46), DMG 65 MB.
 

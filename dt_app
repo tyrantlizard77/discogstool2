@@ -60,7 +60,8 @@ class DiscogsToolApp(rumps.App):
             self.login_item, cli,
             rumps.MenuItem("Open Log", callback=self.open_log),
             rumps.MenuItem("Get the Browser Extension…", callback=self.get_extension),
-            rumps.MenuItem("Check for Updates…", callback=self.check_updates), None,
+            rumps.MenuItem("Check for Updates…", callback=self.check_updates),
+            rumps.MenuItem(f"About {app_core.APP_NAME}…", callback=self.about), None,
             rumps.MenuItem(f"Quit {app_core.APP_NAME}", callback=self.quit),
         ]
         self._show_status(None)
@@ -191,6 +192,19 @@ class DiscogsToolApp(rumps.App):
                            f"You have {app_core.APP_VERSION}.",
                            ok="Open Download Page", cancel="Later") == 1:
                 _open(url)
+
+    def about(self, _item) -> None:
+        title = f"{app_core.APP_NAME} {app_core.APP_VERSION}"
+        message = ("Free software under the GNU GPL version 3.\n"
+                   f"https://github.com/{app_core.GITHUB_REPO}")
+        if not self.bundle:
+            rumps.alert(title, message)
+            return
+        # The licences of everything bundled, and where its source is
+        # (packaging/NOTICES.txt, filled in by build_app.sh).
+        if rumps.alert(title, message + "\n\nIt includes other free software "
+                       "under its own licences.", ok="Show Licences", cancel="Close") == 1:
+            _open(os.path.join(self.bundle, "Contents", "Resources", "licenses", "NOTICES.txt"))
 
     def quit(self, _item) -> None:
         self.server.stop()

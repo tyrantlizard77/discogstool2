@@ -19,7 +19,9 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(dirname "$HERE")"
+set -a                      # the pins are exported, for the NOTICES template
 source "$HERE/pins.sh"
+set +a
 source "$HERE/fetch.sh"
 
 MAKE_DMG=1
@@ -54,6 +56,7 @@ mkdir -p "$NATIVE"
 
 echo "==> Sources"
 fetch "$PBS_URL" "$PBS_FILE" "$PBS_SHA256"
+fetch "$PBS_FULL_URL" "$PBS_FULL_FILE" "$PBS_FULL_SHA256"
 fetch "$FFMPEG_URL" "$FFMPEG_FILE" "$FFMPEG_SHA256"
 fetch "$NORMALIZE_URL" "$NORMALIZE_FILE" "$NORMALIZE_SHA256"
 fetch "$FRIBIDI_URL" "$FRIBIDI_FILE" "$FRIBIDI_SHA256"
@@ -196,6 +199,28 @@ plistlib.dump({
     "NSHighResolutionCapable": True,
 }, open(path, "wb"))
 EOF
+
+echo "==> Licences"
+# Licence texts for everything bundled, and where its source is.  The Python
+# packages keep theirs in their .dist-info folders, which stay in the bundle.
+LIC="$RES/licenses"
+mkdir -p "$LIC/python" "$LIC/ffmpeg" "$LIC/normalize" "$LIC/fribidi"
+tar -xf "$CACHE/$PBS_FULL_FILE" -C "$LIC/python" --strip-components 2 'python/licenses/*'
+tar -xf "$CACHE/$FFMPEG_FILE" -C "$LIC/ffmpeg" --strip-components 1 \
+    "ffmpeg-$FFMPEG_VERSION/COPYING.LGPLv2.1" "ffmpeg-$FFMPEG_VERSION/LICENSE.md"
+tar -xf "$CACHE/$NORMALIZE_FILE" -C "$LIC/normalize" --strip-components 1 "normalize-$NORMALIZE_VERSION/COPYING"
+tar -xf "$CACHE/$FRIBIDI_FILE" -C "$LIC/fribidi" --strip-components 1 "fribidi-$FRIBIDI_VERSION/COPYING"
+cp "$ROOT/LICENSE" "$LIC/DiscogsTool-LICENSE.txt"
+"$PY" - "$HERE/NOTICES.txt" "$LIC/NOTICES.txt" "$VERSION" <<'PYEOF'
+import os, re, sys
+src, out, version = sys.argv[1:]
+values = dict(os.environ, VERSION=version)
+text = open(src).read()
+missing = sorted(set(re.findall(r"@(\w+)@", text)) - set(values))
+if missing:
+    sys.exit(f"NOTICES.txt: no value for {', '.join(missing)}")
+open(out, "w").write(re.sub(r"@(\w+)@", lambda m: values[m.group(1)], text))
+PYEOF
 
 echo "==> Trimming"
 # What the app never uses: the GUI toolkit, the stdlib's own tests, IDLE,
