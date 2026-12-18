@@ -80,6 +80,45 @@ class TestStartup:
         remove.assert_called_once()
         start.assert_called_once()
 
+    def test_waits_for_the_removed_agent_to_free_the_port(self, agents):
+        """Seen on the first real install: bootout returned, the old server
+        still held 5679 for a moment, and the app gave up for good."""
+        (agents / "LaunchAgents").mkdir()
+        (agents / "LaunchAgents" / "com.discogstool.server.plist").write_text("x")
+        app = _app()
+        busy = iter([True, True, False, False])
+        with patch.object(dt_app.rumps, "alert", return_value=1), \
+             patch.object(app_core, "remove_old_server_agent"), \
+             patch.object(app_core, "port_in_use", lambda port: next(busy)), \
+             patch.object(dt_app.time, "sleep"), \
+             patch.object(app.server, "start") as start, \
+             patch.object(dt_app.threading, "Timer"):
+            app._start_server()
+        start.assert_called_once()
+        assert app._problem is None
+
+    def test_starts_once_a_taken_port_frees(self, agents):
+        app = _app()
+        with patch.object(app_core, "port_in_use", return_value=True), \
+             patch.object(app.server, "start") as start:
+            app._start_server()
+            with patch.object(app.server, "check", return_value="stopped"):
+                app._tick(None)
+        start.assert_not_called()
+        with patch.object(app_core, "port_in_use", return_value=False), \
+             patch.object(app.server, "start") as start, \
+             patch.object(app.server, "check", return_value="stopped"), \
+             patch.object(dt_app.threading, "Timer"):
+            app._tick(None)
+        start.assert_called_once()
+        assert app._problem is None
+
+    def test_a_problem_explains_itself_on_the_second_line(self, agents):
+        app = _app()
+        with patch.object(app_core, "port_in_use", return_value=True):
+            app._start_server()
+        assert app.beatport_item.title.strip()
+
     def test_port_taken_is_reported_not_fought(self, agents):
         app = _app()
         with patch.object(app_core, "port_in_use", return_value=True), \

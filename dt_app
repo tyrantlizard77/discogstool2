@@ -18,6 +18,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import urllib.request
 import json
 
@@ -45,6 +46,8 @@ class DiscogsToolApp(rumps.App):
             sys.executable, os.path.join(SCRIPT_DIR, "dt_server"), port, self.log_path)
         self._inbox: queue.Queue = queue.Queue()     # results from worker threads
         self._problem: str | None = None              # why the server isn't running
+        self._hint = ""                               # and what happens next
+        self._waiting_for_port = False
 
         self.discogs_item = rumps.MenuItem("Discogs …")
         self.beatport_item = rumps.MenuItem("Beatport …")
@@ -82,17 +85,30 @@ class DiscogsToolApp(rumps.App):
                 ok="Remove It", cancel="Keep It")
             if answer == 1:
                 app_core.remove_old_server_agent()
+                app_core.wait_until_port_free(self.port, timeout=10, sleep=time.sleep)
         if app_core.port_in_use(self.port):
+            # Not fought over, but not given up on either: _tick starts the
+            # server as soon as the port is free.
             self._problem = f"Port {self.port} is in use by another program"
+            self._hint = "DiscogsTool will start when it's free"
+            self._waiting_for_port = True
             self._show_status(None)
             return
+        self._launch()
+
+    def _launch(self) -> None:
+        self._problem, self._hint, self._waiting_for_port = None, "", False
+        self._show_status(None)
         self.server.start()
         threading.Timer(2.0, self._poll_status).start()
 
     def _tick(self, _timer) -> None:
+        if self._waiting_for_port and not app_core.port_in_use(self.port):
+            self._launch()
         state = self.server.check()
         if state == "failed" and not self._problem:
-            self._problem = "The server keeps stopping; see Open Log"
+            self._problem = "The server keeps stopping"
+            self._hint = "See Open Log for why"
             self._show_status(None)
         if state == "restarted":
             threading.Timer(2.0, self._poll_status).start()
@@ -118,7 +134,7 @@ class DiscogsToolApp(rumps.App):
 
     def _show_status(self, status) -> None:
         if self._problem:
-            lines = [f"🔴 {self._problem}", ""]
+            lines = [f"🔴 {self._problem}", f"    {self._hint}"]
         else:
             lines = app_core.status_lines(status) + [""]
         self.discogs_item.title, self.beatport_item.title = lines[0], lines[1] or " "
@@ -127,7 +143,7 @@ class DiscogsToolApp(rumps.App):
 
     def open_settings(self, _item) -> None:
         if self._problem:
-            rumps.alert("DiscogsTool's server isn't running", self._problem)
+            rumps.alert("DiscogsTool's server isn't running", f"{self._problem}. {self._hint}.")
             return
         _open(self.server.settings_url)
 

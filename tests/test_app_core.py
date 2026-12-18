@@ -12,7 +12,7 @@ import json
 import os
 import plistlib
 import socket
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -318,3 +318,22 @@ class TestStatusLines:
 def test_supervisor_tells_dt_server_its_parent(sup):
     sup.start()
     assert sup.calls[0][1]["env"]["DT_PARENT_PID"] == str(os.getpid())
+
+
+class TestWaitForPort:
+    """launchctl bootout returns before the old server lets go of the port,
+    so the app must wait for it rather than check once."""
+
+    def test_returns_as_soon_as_the_port_frees(self):
+        busy = iter([True, True, False])
+        slept = []
+        with patch.object(app_core, "port_in_use", lambda port: next(busy)):
+            assert app_core.wait_until_port_free(5679, timeout=10,
+                                                 sleep=slept.append, clock=lambda: 0)
+        assert len(slept) == 2
+
+    def test_gives_up_after_the_timeout(self):
+        now = iter(range(100))
+        with patch.object(app_core, "port_in_use", lambda port: True):
+            assert not app_core.wait_until_port_free(5679, timeout=5, sleep=lambda s: None,
+                                                     clock=lambda: next(now))

@@ -114,6 +114,20 @@ def port_in_use(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+def wait_until_port_free(port: int, timeout: float = 10.0, *,
+                         sleep: Callable[[float], None] = time.sleep,
+                         clock: Callable[[], float] = time.monotonic) -> bool:
+    """True once nothing listens on `port`, False if it's still taken after
+    `timeout` seconds.  `launchctl bootout` returns before the server it
+    stops has let go of its port."""
+    deadline = clock() + timeout
+    while port_in_use(port):
+        if clock() >= deadline:
+            return False
+        sleep(0.25)
+    return True
+
+
 # ── The LaunchAgent install_server.sh used to install ─────────────────────────
 # It runs a dt_server from a source checkout on the same port, so the app's
 # own dt_server couldn't start beside it.
