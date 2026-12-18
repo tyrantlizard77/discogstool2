@@ -23,3 +23,7 @@ chrome-ext/
 
 # packaged extension zips
 dist/
+
+# app build (packaging/build_app.sh): output, and verified downloads
+/build/
+packaging/.cache/

@@ -45,6 +45,7 @@ docs/                 Chrome Web Store setup guide
 requirements.txt      Python dependencies
 Brewfile              Homebrew dependencies (`brew bundle`)
 models/               TempoCNN as ONNX, with its AGPL licence, provenance and rebuild script
+packaging/            DiscogsTool.app + DMG build: pins, locks, launcher, self-test
 ```
 
 All entry-point scripts have no `.py` extension. Tests load them via `importlib.machinery.SourceFileLoader`.
@@ -343,6 +344,28 @@ The item and the OAuth credentials must be created by hand once; see `docs/chrom
 `sign_extension.sh` and `publish_chrome.sh` both run `build_ext.sh` first, so a source change cannot be left out of a release. Credentials live in `~/.discogstool/amo_auth` and `~/.discogstool/cws_auth` (mode 600).
 
 **Important**: The `version` field in `ext/firefox/manifest.json` (and `ext/chrome/manifest.json`, which a test asserts stays in step) **must be incremented** whenever any extension file is changed (anything under `ext/`). AMO rejects re-signing with an already-used version number, so `sign_extension.sh` will fail with an error if you forget to bump it.
+
+### Building the app (packaging/)
+
+```bash
+packaging/build_app.sh            # build/DiscogsTool.app, self-test, dist/DiscogsTool-<version>.dmg
+packaging/build_app.sh --no-dmg   # app and self-test only
+packaging/lock_requirements.sh    # after editing requirements.txt
+```
+
+It needs only the Command Line Tools on an Apple Silicon Mac. The app is for **arm64, macOS 15+**, and **ad-hoc signed** (no Developer account): recipients approve it once with Open Anyway. Version: `app_core.APP_VERSION`.
+
+- **Everything downloaded is pinned.** `pins.sh` holds the URL and SHA-256 of python-build-standalone (CPython 3.13), ffmpeg, normalize and fribidi, each checked against a second source when pinned. `fetch.sh` refuses a mismatch. Packages install from `requirements-app.lock` with `--require-hashes`, wheels only, except rumps and packbits, which publish only sdists: they build against the setuptools in `requirements-build.lock` without build isolation, so no unpinned backend is fetched. `tests/test_packaging.py` fails if `requirements.txt` gains something the lock lacks.
+- **A real Python, not a freezer.** The scripts run unchanged on `Resources/python/bin/python3`, so `sys.executable dt_label`, spawn-mode multiprocessing and extension-less scripts all work.
+- **The launcher** (`launcher.c`, `Contents/MacOS/DiscogsTool`) dispatches on its name: `dt_label` etc. (the CLI symlinks) exec python3 on that script, `--selftest` runs `packaging/selftest.py`, and anything else is the menu app. The menu app **embeds** Python (`PyConfig`, `Py_RunMain`) instead of exec'ing it, because macOS takes an app's identity from its executable's location: an exec'd python3 got a Dock icon and Python's name and icon in alerts. `config.executable` is still python3, so subprocesses are unaffected. It sets `PATH` (`Resources/bin` first), `DYLD_FALLBACK_LIBRARY_PATH` (`Frameworks`, for Pillow's Raqm; reaches child processes, which is where labels are drawn), `DT_APP_BUNDLE`, `PYTHONNOUSERSITE`, `PYTHONDONTWRITEBYTECODE`, and clears `PYTHONHOME`/`PYTHONPATH`/`PYTHONSTARTUP`. `TestLauncher` keeps its tool list equal to `app_core.CLI_TOOLS`.
+- **ffmpeg is built from source, LGPL, with `--disable-everything`** plus exactly what `dt_process` and the self-test use (`FF_*` in `build_app.sh`): 2.2 MB, system frameworks only. Its output matched Homebrew's ffmpeg sample for sample on every `dt_process` command. **configure silently ignores a component name it doesn't know**: the raw PCM muxers are `pcm_s24le`, not `s24le`, and the first build lacked them without a word. The script now checks every name against `configure --list-*`, and `TestFfmpegRecipe` ties the lists to `FORMAT_CONFIG` and `_flac_wav_codec`.
+- **normalize** is built without libmad or audiofile (it only ever gets WAV). **fribidi** is built as a dylib (library only: its man pages need c2man; `PKG_CONFIG=/usr/bin/true` because configure insists on pkg-config just to install a `.pc`).
+- **The builder's environment is cleared** (`CFLAGS`, `LDFLAGS`, `PIP_*`…): a `node@18` `LDFLAGS` from a shell profile reached the first trial build.
+- **Trimmed:** Tcl/Tk, the stdlib tests, IDLE, pip, headers, numpy's tests, and essentia's Python 2 leftovers (`extractor/`, `weka/`), which no Python 3 can import and which broke `compileall`. Universal binaries are thinned to arm64. Bytecode is precompiled (`unchecked-hash`) because the app must not write into its signed bundle.
+- **Signing:** every Mach-O deepest-first, then the bundle, `codesign -s -`. Not hardened, which is what lets the DYLD variable through.
+- **The self-test** runs in a throwaway HOME with HTTP(S) proxied to a closed port. It checks the bundle's own ffmpeg/normalize are found, the libraries load (essentia's TempoCNN input, the ONNX model, Raqm, rumps), `dt_process`'s own functions normalise/encode/decode a 24-bit FLAC, and a real `dt_label --preview` subprocess draws a label with Devanagari in it. Then `codesign --verify` proves it left the bundle untouched. Removing libfribidi, either binary, the model, onnxruntime or rumps, or replacing ffmpeg, each fails it.
+
+Sizes (0.1.0): app 252 MB (onnxruntime 85, essentia 46), DMG 65 MB.
 
 ### Removed features
 

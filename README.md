@@ -495,6 +495,10 @@ The toolkit supports Python 3.9, the version macOS ships. If your venv uses a ne
 
 The suite covers all modules (`util`, `database`, `libtags`, `client_interface`, `wavfile`, `beatport`) and all top-level scripts (`dt_bpm`, `dt_collection`, `dt_label`, `dt_process`, `dt_server`). Scripts without a `.py` extension are loaded as modules using `importlib.machinery.SourceFileLoader`. Network calls and filesystem side-effects are isolated with `unittest.mock` so no Discogs credentials or local files are needed to run the tests.
 
+### Building the Mac app
+
+`packaging/build_app.sh` builds `DiscogsTool.app` and a DMG on an Apple Silicon Mac with the Xcode Command Line Tools; nothing else is needed. See CLAUDE.md ("Building the app") for how it works.
+
 ## License
 
 See LICENSE file for details.

@@ -1,0 +1,24 @@
+DiscogsTool
+===========
+
+1. Drag DiscogsTool into Applications.
+
+2. Open it. macOS will say it "could not verify" DiscogsTool, because the
+   app isn't notarised by Apple. Click Done (not Move to Bin).
+
+3. Open System Settings > Privacy & Security, scroll down to the message
+   about DiscogsTool, and click Open Anyway. Confirm with your password or
+   Touch ID. You only do this once.
+
+   (Or, in Terminal:  xattr -dr com.apple.quarantine /Applications/DiscogsTool.app)
+
+4. DiscogsTool lives in the menu bar (look for "DT"). Choose Settings… to
+   connect Discogs, Beatport and your label printer.
+
+5. To print labels from Discogs pages, choose Get the Browser Extension…
+   from the same menu.
+
+Command-line tools (dt_label, dt_process, dt_collection, dt_bpm): choose
+Install Command-Line Tools… from the menu.
+
+Source code and licences: https://github.com/tyrantlizard77/discogstool2
