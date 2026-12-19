@@ -134,6 +134,12 @@ class TestStatusEndpoint:
         data = json.loads(client.get("/status").data)
         assert "version" in data
 
+    def test_status_has_app_version(self, client):
+        """The popup footer shows it beside the extension's own version."""
+        import app_core
+        data = json.loads(client.get("/status").data)
+        assert data["app_version"] == app_core.APP_VERSION
+
     def test_status_has_beatport(self, client):
         data = json.loads(client.get("/status").data)
         assert "beatport" in data
@@ -149,7 +155,7 @@ class TestStatusEndpoint:
         and the Beatport Claude fallback (2026-12-10).
         """
         data = json.loads(client.get("/status").data)
-        services = set(data) - {"ok", "version"}
+        services = set(data) - {"ok", "version", "app_version"}
         assert services == {"discogs", "beatport"}
 
     def test_status_content_type_json(self, client):

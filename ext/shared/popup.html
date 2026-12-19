@@ -203,6 +203,37 @@
 
     #job-error.hidden { display: none; }
 
+    /* Failed labels stay listed (and on the toolbar badge) until dismissed. */
+    #failures {
+      margin-top: 10px;
+      padding: 8px 10px;
+      border: 1px solid #4a2a2a;
+      border-radius: 4px;
+      background: #2a1c1c;
+      font-size: 11px;
+    }
+    #failures-text   { color: #e06060; font-weight: 600; }
+    #failures-detail {
+      margin-top: 4px;
+      color: #c99;
+      white-space: pre-line;
+      word-break: break-word;
+    }
+    #failures-clear {
+      margin-top: 8px;
+      padding: 4px;
+      background: #3a3a3a;
+      font-size: 11px;
+      font-weight: 500;
+    }
+    #failures-clear:hover { background: #4a4a4a; }
+
+    #versions {
+      margin-top: 8px;
+      font-size: 10px;
+      color: #555;
+    }
+
     footer {
       padding: 8px 12px 10px;
       border-top: 1px solid #2a2a2a;
@@ -309,6 +340,12 @@
       </ul>
       <div id="job-error" class="hidden"></div>
     </div>
+
+    <div id="failures" class="hidden">
+      <div id="failures-text"></div>
+      <div id="failures-detail"></div>
+      <button id="failures-clear">Dismiss</button>
+    </div>
   </main>
 
   <footer>
@@ -320,6 +357,7 @@
       <span id="conn-discogs"  class="conn-dot" title="Discogs">●&nbsp;Discogs</span>
       <span id="conn-beatport" class="conn-dot" title="Beatport">●&nbsp;Beatport</span>
     </div>
+    <div id="versions"></div>
   </footer>
 
   <script src="popup.js"></script>

@@ -143,6 +143,26 @@ class TestScreenshots:
         stub = open(os.path.join(os.path.dirname(page), "stub.js")).read()
         assert "globalThis.browser" in stub and str(cs.SAMPLE_RELEASE["id"]) in stub
 
+    def test_stub_has_every_runtime_call_the_popup_makes(self):
+        """popup.js calling an API the stub lacks throws at load, and the
+        screenshot shows an empty popup (runtime.getManifest, from 2.8)."""
+        import re
+        with open(os.path.join(_ROOT, "ext", "shared", "popup.js")) as f:
+            used = set(re.findall(r"api\.runtime\.(\w+)", f.read()))
+        stub = re.search(r"runtime: \{(.*)$", cs.POPUP_STUB, re.M).group(1)
+        assert used and used <= set(re.findall(r"(\w+):", stub))
+
+    def test_stub_shows_real_versions(self, tmp_path):
+        import app_core
+        subprocess.run([os.path.join(_ROOT, "build_ext.sh"), "chrome"], check=True,
+                       capture_output=True)
+        page = cs.stub_popup(os.path.join(_ROOT, "chrome-ext"), str(tmp_path))
+        stub = open(os.path.join(os.path.dirname(page), "stub.js")).read()
+        with open(os.path.join(_ROOT, "ext", "chrome", "manifest.json")) as f:
+            version = json.load(f)["version"]
+        assert f'version: "{version}"' in stub
+        assert f'app_version: "{app_core.APP_VERSION}"' in stub
+
 
 # ─── Credentials ──────────────────────────────────────────────────────────────
 

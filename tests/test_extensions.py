@@ -26,6 +26,7 @@ _ROOT   = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _EXT    = os.path.join(_ROOT, "ext")
 _SHARED = os.path.join(_EXT, "shared")
 _HARNESS = os.path.join(_ROOT, "tests", "js", "popup_harness.js")
+_BG_HARNESS = os.path.join(_ROOT, "tests", "js", "background_harness.js")
 
 _SHARED_FILES = ("popup.html", "popup.js", "background.js")
 
@@ -122,6 +123,20 @@ class TestPopupUnderBothNamespaces:
         env = dict(os.environ, EXT_NAMESPACE=namespace)
         r = subprocess.run(["node", _HARNESS], capture_output=True, text=True,
                            env=env)
+        assert r.returncode == 0, r.stdout + r.stderr
+
+
+class TestBadgeUnderBothNamespaces:
+    """The toolbar badge: queue count in orange, failed labels in red.  It
+    showed a stale "2" once the queue had drained (out-of-order replies, and
+    a startup count nothing re-polled), and a red count nothing cleared."""
+
+    @pytest.mark.parametrize("namespace", ["browser", "chrome"])
+    @_needs_node
+    def test_badge(self, namespace):
+        env = dict(os.environ, EXT_NAMESPACE=namespace)
+        r = subprocess.run(["node", _BG_HARNESS], capture_output=True, text=True,
+                           env=env, timeout=30)
         assert r.returncode == 0, r.stdout + r.stderr
 
 

@@ -1,5 +1,8 @@
 const fs = require('fs'), vm = require('vm'), path = require('path');
 const POPUP = path.join(__dirname, '..', '..', 'ext', 'shared', 'popup.js');
+const EXT_VERSION = JSON.parse(fs.readFileSync(
+  path.join(__dirname, '..', '..', 'ext', 'firefox', 'manifest.json'), 'utf8')).version;
+const sent = [];
 
 function mkEl(id) {
   const el = {
@@ -30,7 +33,8 @@ function makeExtApi() {
   return {
     storage: { local: { get: () => Promise.resolve({}), set() {} } },
     tabs: { query: () => Promise.resolve([{ url: 'https://discogs.com/release/123' }]), create: () => Promise.resolve() },
-    runtime: { sendMessage: () => Promise.resolve() },
+    runtime: { sendMessage: m => { sent.push(m); return Promise.resolve(); },
+               getManifest: () => ({ version: EXT_VERSION }) },
   };
 }
 
@@ -111,4 +115,55 @@ check('clearOptions unticks preview',  els['preview-only'].checked === false);
 check('clearOptions empties discs',    els['discs'].value === '');
 check('clearOptions hides discs row',  els['discs-row']._classes.has('hidden'));
 
-process.exit(failures ? 1 : 0);
+// ── Failed labels ────────────────────────────────────────────────────────────
+// The badge counts failures until they are dismissed; the popup must say what
+// they were, long after the 90 s a finished job stays in the job panel.
+
+const failedPanel = els['failures'];
+ctx.renderProgress({ depth: 0, queued: [], current: null, failures: 2, recent: [
+  { id: 7, release_id: '111', title: 'A – One', state: 'error', error: 'Printer unreachable', finished: now - 5000 },
+  { id: 6, release_id: '222', state: 'error', error: 'Release not found', finished: now - 6000 },
+  { id: 5, release_id: '333', state: 'done', finished: now - 7000 },
+] });
+check('failures panel shows', !failedPanel._classes.has('hidden'));
+check('failures panel counts them', els['failures-text'].textContent === '2 labels failed');
+check('failures panel says why',
+      els['failures-detail'].textContent === 'A – One: Printer unreachable\nr222: Release not found');
+ctx.renderProgress({ depth: 0, queued: [], current: null, failures: 1, recent: [
+  { id: 7, release_id: '111', state: 'error', error: 'x', finished: now - 5000 }] });
+check('one failure in the singular', els['failures-text'].textContent === '1 label failed');
+ctx.renderProgress({ depth: 0, queued: [], current: null, failures: 0, recent: [] });
+check('no failures, no panel', failedPanel._classes.has('hidden'));
+
+(async () => {
+  const calls = [];
+  ctx.fetch = (url, opts) => { calls.push([url, opts?.method]);
+                               return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) }); };
+  sent.length = 0;
+  ctx.renderProgress({ depth: 0, queued: [], current: null, failures: 1, recent: [
+    { id: 7, release_id: '111', state: 'error', error: 'x', finished: now - 5000 }] });
+  await ctx.dismissFailures();
+  check('dismiss clears the server history',
+        calls.some(([u, m]) => u.endsWith('/jobs/clear') && m === 'POST'), JSON.stringify(calls));
+  check('dismiss refreshes the badge', sent.some(m => m.type === 'refresh-badge'));
+  check('dismiss hides the panel', failedPanel._classes.has('hidden'));
+
+  // ── Versions ───────────────────────────────────────────────────────────────
+  const versions = els['versions'];
+  const status = body => { ctx.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve(body) }); };
+  status({ ok: true, version: '1.0', app_version: '0.1.2', discogs: { status: 'ok' }, beatport: { status: 'ok' } });
+  await ctx.checkConnectionStatus();
+  check('versions of both', versions.textContent === `Extension ${EXT_VERSION} · DiscogsTool 0.1.2`,
+        JSON.stringify(versions.textContent));
+  status({ ok: true, version: '1.0', discogs: { status: 'ok' }, beatport: { status: 'ok' } });
+  await ctx.checkConnectionStatus();
+  check('a server before app_version',
+        versions.textContent === `Extension ${EXT_VERSION} · DiscogsTool 0.1.1 or older`,
+        JSON.stringify(versions.textContent));
+  ctx.fetch = () => Promise.reject(new Error('refused'));
+  await ctx.checkConnectionStatus();
+  check('no server', versions.textContent === `Extension ${EXT_VERSION} · DiscogsTool not running`,
+        JSON.stringify(versions.textContent));
+
+  process.exit(failures ? 1 : 0);
+})();

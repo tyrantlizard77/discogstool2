@@ -32,6 +32,8 @@ import secrets
 
 from flask import Flask, Response, request, jsonify, send_from_directory
 
+import app_core   # APP_VERSION only; it imports nothing heavy
+
 # ── Setup ─────────────────────────────────────────────────────────────────────
 
 SCRIPT_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -277,7 +279,8 @@ def preflight():
 def status():
     return jsonify({
         "ok":       True,
-        "version":  "1.0",
+        "version":  "1.0",                 # never changed; read app_version
+        "app_version": app_core.APP_VERSION,  # shown in the extension popup
         "discogs":  _check_discogs(),
         "beatport": _check_beatport(),
     })

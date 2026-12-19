@@ -261,12 +261,13 @@ POPUP_STUB = """\
     storage: { local: { get: async () => ({}), set: async () => {} } },
     tabs: { query: async () => [{ url: `https://www.discogs.com/release/${RELEASE}` }],
             create: async () => {} },
-    runtime: { sendMessage: async () => {} },
+    runtime: { sendMessage: async () => {}, getManifest: () => ({ version: %(version)s }) },
   };
   globalThis.fetch = (url) => {
     url = String(url);
     if (url.endsWith("/status"))
-      return reply({ discogs: { status: "ok" }, beatport: { status: "ok" } });
+      return reply({ app_version: %(app_version)s,
+                     discogs: { status: "ok" }, beatport: { status: "ok" } });
     if (url.endsWith("/progress"))
       return reply({ depth: 1, queued: [], recent: [], failures: 0, current: {
         id: 1, release_id: String(RELEASE), title: TITLE, kind: "print", state: "running",
@@ -284,9 +285,13 @@ def stub_popup(ext_dir: str, work: str) -> str:
     Returns the copy's popup.html."""
     page_dir = os.path.join(work, "popup")
     shutil.copytree(ext_dir, page_dir)
+    with open(os.path.join(page_dir, "manifest.json")) as f:
+        version = json.load(f)["version"]
     with open(os.path.join(page_dir, "stub.js"), "w") as f:
         f.write(POPUP_STUB % {"release": SAMPLE_RELEASE["id"],
-                              "title": json.dumps(SAMPLE_TITLE)})
+                              "title": json.dumps(SAMPLE_TITLE),
+                              "version": json.dumps(version),
+                              "app_version": json.dumps(app_core.APP_VERSION)})
     html_path = os.path.join(page_dir, "popup.html")
     with open(html_path) as f:
         html = f.read()

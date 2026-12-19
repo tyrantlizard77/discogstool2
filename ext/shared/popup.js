@@ -212,7 +212,43 @@ function describeJob(job, waiting) {
   return [text, ""];
 }
 
+// ── Failed labels ─────────────────────────────────────────────────────────────
+// dt_server keeps failed jobs, and the toolbar badge counts them in red, until
+// they are dismissed here. Before this panel nothing cleared them, and once the
+// 90 s above had passed the popup said nothing about why the badge read "2".
+
+const failuresEl       = document.getElementById("failures");
+const failuresTextEl   = document.getElementById("failures-text");
+const failuresDetailEl = document.getElementById("failures-detail");
+const failuresClearEl  = document.getElementById("failures-clear");
+
+function renderFailures(data) {
+  const count = data.failures ?? 0;
+  failuresEl.classList.toggle("hidden", count === 0);
+  if (count === 0) return;
+  failuresTextEl.textContent = count === 1 ? "1 label failed" : `${count} labels failed`;
+  failuresDetailEl.textContent = (data.recent ?? [])
+    .filter(j => j.state === "error")
+    .map(j => `${j.title || "r" + j.release_id}: ${j.error || "Failed."}`)
+    .join("\n");
+}
+
+async function dismissFailures() {
+  const port = portEl.value || DEFAULT_PORT;
+  failuresEl.classList.add("hidden");
+  try {
+    await fetch(`http://localhost:${port}/jobs/clear`,
+                { method: "POST", signal: AbortSignal.timeout(2000) });
+  } catch {
+    // Server gone: there is nothing left to clear.
+  }
+  api.runtime.sendMessage({ type: "refresh-badge" }).catch(() => {});
+}
+
+failuresClearEl.addEventListener("click", dismissFailures);
+
 function renderProgress(data) {
+  renderFailures(data);
   const now    = Date.now() / 1000;
   const recent = data.recent?.[0] ?? null;
   const fresh  = recent && (now - (recent.finished ?? 0)) < RECENT_GRACE_S;
@@ -280,6 +316,15 @@ function setStatus(msg, cls = "") {
   statusEl.className = cls;
 }
 
+// Both versions, so a mismatch is visible. A dt_server from before 0.1.2 sends
+// no app_version (its "version" was always "1.0").
+const versionsEl  = document.getElementById("versions");
+const EXT_VERSION = api.runtime.getManifest().version;
+
+function showVersions(app) {
+  versionsEl.textContent = `Extension ${EXT_VERSION} · DiscogsTool ${app}`;
+}
+
 function checkConnectionStatus() {
   const port = portEl.value || DEFAULT_PORT;
   const SERVICES = [
@@ -287,9 +332,10 @@ function checkConnectionStatus() {
     { key: "beatport",  elId: "conn-beatport",  label: "Beatport"  },
   ];
 
-  fetch(`http://localhost:${port}/status`, { signal: AbortSignal.timeout(5000) })
+  return fetch(`http://localhost:${port}/status`, { signal: AbortSignal.timeout(5000) })
     .then(r => r.json())
     .then(data => {
+      showVersions(data.app_version || "0.1.1 or older");
       for (const { key, elId, label } of SERVICES) {
         const el  = document.getElementById(elId);
         const svc = data[key];
@@ -307,6 +353,7 @@ function checkConnectionStatus() {
       }
     })
     .catch(() => {
+      showVersions("not running");
       for (const { elId, label } of SERVICES) {
         const el = document.getElementById(elId);
         el.className = "conn-dot";

@@ -138,36 +138,60 @@ function notify(title, message, isError = false) {
 }
 
 // ── Toolbar badge ─────────────────────────────────────────────────────────────
-// Shows queue depth while work is outstanding, and a failure count afterwards.
-// Polling only runs while something is active so an idle browser stays quiet.
+// Shows queue depth while work is outstanding (orange), and afterwards the
+// number of labels that failed (red) until they are dismissed in the popup.
+// Polling only runs while something is queued so an idle browser stays quiet.
 
 const BADGE_POLL_MS = 1000;
+const IDLE_TITLE    = "Print Label";       // manifest's default_title
 let badgeTimer = null;
 let lastFailures = 0;
 
+// Polls are a second apart but each may take up to two, so replies can arrive
+// out of order: a "2 queued" from an older poll used to land after the "0"
+// that had cleared the badge, and it stayed at 2 with nothing polling. Each
+// poll is numbered, and a reply older than one already applied is dropped.
+let badgeSent    = 0;
+let badgeApplied = 0;
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
 async function refreshBadge() {
+  const seq    = ++badgeSent;
   const stored = await api.storage.local.get(["port"]);
   const port   = stored.port || DEFAULT_PORT;
 
-  let data;
+  let data = null;
   try {
     const resp = await fetch(`http://localhost:${port}/progress`,
                              { signal: AbortSignal.timeout(2000) });
     data = await resp.json();
   } catch {
-    // Server gone: clear the badge and stop polling until the next print.
-    setBadge("", "#666");
+    // Server gone: handled below, once we know this reply is current.
+  }
+  if (seq < badgeApplied) return;
+  badgeApplied = seq;
+
+  if (!data) {
+    // Clear the badge and stop polling until the next print.
+    setBadge("", "#666", IDLE_TITLE);
     stopPolling();
     return;
   }
 
   if (data.depth > 0) {
-    setBadge(String(data.depth), "#d6844a");
-    return true;                       // keep polling
+    setBadge(String(data.depth), "#d6844a",
+             plural(data.depth, "label in the queue", "labels in the queue"));
+    // Whoever asked (startup, the popup opening), keep watching until the
+    // queue drains, or the count outlives the work.
+    startPolling();
+    return;
   }
 
   if (data.failures > 0) {
-    setBadge(String(data.failures), "#e06060");
+    setBadge(String(data.failures), "#e06060",
+             plural(data.failures, "label failed", "labels failed") +
+             ". Open to see why.");
     // Notify once per new failure rather than on every poll.
     if (data.failures > lastFailures) {
       const failed = (data.recent || []).find(j => j.state === "error");
@@ -175,20 +199,20 @@ async function refreshBadge() {
     }
     lastFailures = data.failures;
     stopPolling();
-    return false;
+    return;
   }
 
   lastFailures = 0;
-  setBadge("", "#666");
+  setBadge("", "#666", IDLE_TITLE);
   stopPolling();
-  return false;
 }
 
-function setBadge(text, colour) {
+function setBadge(text, colour, title) {
   action.setBadgeText({ text });
   if (text) {
     action.setBadgeBackgroundColor({ color: colour });
   }
+  action.setTitle({ title });
 }
 
 // Keeping the badge current means polling, and the two runtimes allow very
@@ -207,7 +231,10 @@ const BADGE_ALARM = "dt-badge-poll";
 
 function pollUntilIdle() {
   refreshBadge();
+  startPolling();
+}
 
+function startPolling() {
   if (IS_SERVICE_WORKER) {
     // periodInMinutes below 1 is silently clamped by Chrome.
     api.alarms?.create(BADGE_ALARM, { periodInMinutes: 1 });
@@ -237,7 +264,8 @@ api.alarms?.onAlarm.addListener((alarm) => {
 // the badge poll on its behalf.
 api.runtime.onMessage.addListener((msg) => {
   if (msg?.type === "job-queued")   pollUntilIdle();
-  if (msg?.type === "popup-opened") refreshBadge();
+  if (msg?.type === "popup-opened")  refreshBadge();
+  if (msg?.type === "refresh-badge") refreshBadge();   // failures dismissed
 });
 
 // Pick up anything already running when the browser starts.
