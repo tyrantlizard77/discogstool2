@@ -20,7 +20,7 @@ import urllib.request
 from typing import Callable, NamedTuple
 
 APP_NAME = "DiscogsTool"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.1.1"
 GITHUB_REPO = "tyrantlizard77/discogstool2"
 RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 # The unlisted Chrome Web Store item doesn't exist yet (docs/chrome-webstore-setup.md);
