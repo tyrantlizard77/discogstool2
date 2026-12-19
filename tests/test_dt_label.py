@@ -2247,3 +2247,18 @@ class TestFindLabelPrinters:
         assert json.loads(out) == {"printers": [
             {"name": "Brother QL-1110NWB", "address": "tcp://BRN94DDF8A9C192.local:9100",
              "model": "QL-1110NWB"}]}
+
+
+class TestLookalikeSides:
+    def test_cyrillic_c_side_prints_in_order(self):
+        """r38873646's tracklist: A1 A2 B1 С1 С2 D1, the Cs Cyrillic.  The
+        label printed С1/С2 first under "Tracks", then sides A, B and D."""
+        import client_interface
+        from unittest.mock import patch as _patch
+        data = _plain_release(6)
+        for t, pos in zip(data["tracklist"], ["A1", "A2", "B1", "\u04211", "\u04212", "D1"]):
+            t["position"] = pos
+        with _patch.object(client_interface.DiscogsRelease, "getData", return_value=data):
+            release = client_interface.DiscogsRelease(38873646)
+        flat = dt_label.flatten_discs(dt_label.group_tracks_by_disc(release))
+        assert [side for side, _, _ in flat] == ["A", "A", "B", "C", "C", "D"]

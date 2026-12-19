@@ -247,10 +247,7 @@ def _make_release(data=None):
     rel = DiscogsRelease.__new__(DiscogsRelease)
     rel.rid = 99999
     rel.data = data
-    rel.data["tracklist"] = [
-        t for t in data["tracklist"]
-        if t["type_"] == "track" and t["title"] != ""
-    ]
+    rel.data["tracklist"] = client_interface._clean_tracklist(data["tracklist"])
     rel.totaltracks = len(rel.data["tracklist"])
     rel.imgdata = None
     return rel
@@ -1060,3 +1057,39 @@ def test_token_file_already_readable_is_made_private(tmp_path, monkeypatch):
     client_interface.set_user_auth_tokens("tok", "sec")
     assert os.stat(path).st_mode & 0o777 == 0o600
     assert open(path).read() == "tok|sec"
+
+
+class TestLookalikePositions:
+    """r38873646 lists its C side as "С1", "С2" with a Cyrillic С (U+0421).
+    Nothing recognised it as side C: the label printed those two tracks first,
+    under "Tracks", and a pre-split 38873646C1.flac couldn't find its track."""
+
+    def _release(self, *positions):
+        data = _make_release_data(tracklist=[
+            {"title": f"T{i}", "position": p, "type_": "track", "duration": ""}
+            for i, p in enumerate(positions)])
+        with patch.object(DiscogsRelease, "getData", return_value=data):
+            return DiscogsRelease(38873646)        # the real __init__
+
+    def test_cyrillic_c_reads_as_c(self):
+        rel = self._release("A1", "\u04211", "\u04212")
+        assert [rel.getTrack(i).getPosition() for i in range(3)] == ["A1", "C1", "C2"]
+        assert rel.getTrack(1)["position"] == "C1"
+
+    @pytest.mark.parametrize("raw, clean", [
+        ("\u0410\u0410" + "1", "AA1"),     # Cyrillic А
+        ("\u0392" + "2", "B2"),            # Greek Β
+        ("\uff21" + "3", "A3"),            # fullwidth Ａ
+        ("\u0441" + "1", "c1"),            # Cyrillic small с
+        (" A1 ", "A1"),
+    ])
+    def test_lookalikes(self, raw, clean):
+        assert self._release(raw).getTrack(0).getPosition() == clean
+
+    def test_other_letters_are_left_alone(self):
+        """Б has no Latin twin; guessing would be worse than leaving it."""
+        assert self._release("\u04111").getTrack(0).getPosition() == "\u04111"
+
+    def test_scope_and_cd_rules_see_the_latin_side(self):
+        rel = self._release("A1", "\u04211")
+        assert rel.resolveTrackScope("C1") == {1}

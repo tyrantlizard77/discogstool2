@@ -10,6 +10,7 @@ import pprint
 import re
 import database
 import time
+import unicodedata
 import urllib.request, urllib.error, urllib.parse
 import sys
 import multiprocessing
@@ -250,6 +251,31 @@ def _text(value: object) -> str:
     return "" if value is None else str(value).strip()
 
 
+# Cyrillic and Greek letters drawn exactly like Latin ones.  Discogs
+# positions occasionally use them: r38873646 lists its C side as "С1", "С2"
+# (Cyrillic Es), which no side regex recognised.
+_LOOKALIKES = str.maketrans(
+    "АВСЕНІЈКМОРЅТХҮаеіјорсѕху" "ΑΒΕΖΗΙΚΜΝΟΡΤΥΧο",
+    "ABCEHIJKMOPSTXYaeijopcsxy" "ABEZHIKMNOPTYXo")
+
+
+def _position(value: object) -> str:
+    """A track position in plain Latin letters and digits, as every side and
+    position rule expects: fullwidth forms folded (NFKC), lookalike Cyrillic
+    and Greek letters mapped.  Letters with no Latin twin are left alone."""
+    return unicodedata.normalize("NFKC", _text(value)).translate(_LOOKALIKES)
+
+
+def _clean_tracklist(tracklist: list) -> list:
+    """The playable tracks, without headings and blank entries, each with
+    its position cleaned by _position()."""
+    tracks = [t for t in tracklist if t["type_"] == "track" and t["title"] != ""]
+    for t in tracks:
+        if t.get("position") is not None:
+            t["position"] = _position(t["position"])
+    return tracks
+
+
 _DISAMBIG_NAME_RE = re.compile(r"\s*\(\d+\)$")
 
 
@@ -371,10 +397,7 @@ class DiscogsRelease:
         self.data = self.getData(rid)
 
         # Filter out non-track items in the tracklist like headings
-        self.data["tracklist"] = [
-            i for i in self.data["tracklist"]
-            if i["type_"] == "track" and i["title"] != ""
-        ]
+        self.data["tracklist"] = _clean_tracklist(self.data["tracklist"])
         self.totaltracks = len(self.data["tracklist"])
         self.imgdata = None
 

@@ -240,8 +240,7 @@ def make_release(data: dict):
     rel = client_interface.DiscogsRelease.__new__(client_interface.DiscogsRelease)
     rel.rid = data.get("id", 3854655)
     rel.data = data
-    rel.data["tracklist"] = [t for t in data["tracklist"]
-                             if t["type_"] == "track" and t["title"] != ""]
+    rel.data["tracklist"] = client_interface._clean_tracklist(data["tracklist"])
     rel.totaltracks = len(rel.data["tracklist"])
     rel.imgdata = None
     return rel
